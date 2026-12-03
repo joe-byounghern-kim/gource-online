@@ -40,6 +40,21 @@ FreeFont, the font Gource ships (`assets/fonts/README`).
 
 With none set, the player plays only local files and logs on its own origin, and cannot be embedded.
 
+### A shared link's preview
+
+The page carries Open Graph and card tags (`src/build-info.ts`, `linkPreview`; added to `index.html` at build time).
+The fragment of a link (`#src=…`) is never sent to the place that draws a preview, so every link to a player
+previews the same way. There is no `og:url`: the link that was shared is the address.
+
+- Every build: `og:type`, `og:title`, `og:description` and a small card.
+- A build whose senders include a `gource.online` origin also names that site and its share picture,
+  `<site>/og.jpg` (1200×630, served by the site for any origin to embed), and says `noindex`: the hosted player
+  has one address for every recording, and the site is the page to find.
+- A self-hosted build names no picture and no rule for search engines. To add your own, edit `index.html`, or let
+  your host add the tags.
+- The `player-dist` archive of a public release is the build for gource.online (its policy names that site too):
+  to host the player yourself, build it with your own settings.
+
 ```sh
 scripts/build-web.sh            # the engine (packages/viewer/src/wasm)
 pnpm -C apps/player dev         # http://localhost:5174/?mock=1 uses the placeholder engine

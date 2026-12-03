@@ -46,9 +46,9 @@ dependencies = [
 
 [[package]]
 name = "flate2"
-version = "1.1.10"
+version = "1.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6e634e2e0ebac1ee034020da1ca582e17ffe4e0f5e985823721e168928136dcb"
+checksum = "626d4928326b646e70f65ed36fc7cf9f206bdb68a0019ee7c6b4709da4e084c4"
 dependencies = [
  "crc32fast",
  "miniz_oxide 0.9.1",
@@ -81,16 +81,16 @@ dependencies = [
 
 [[package]]
 name = "glam"
-version = "0.34.2"
+version = "0.34.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "54af5066834d6c2d404eb26ea036a15b15d9ff80db510b9a73ff95ab07f30831"
+checksum = "627003914c6057c9c8f0832ee4f870b5a4f599d0cfa83f4072675114860cd0ff"
 dependencies = [
  "libm",
 ]
 
 [[package]]
 name = "gource-cli"
-version = "0.2.0-beta.3"
+version = "0.2.0-beta.4"
 dependencies = [
  "gource-core",
  "gource-render",
@@ -99,7 +99,7 @@ dependencies = [
 
 [[package]]
 name = "gource-core"
-version = "0.2.0-beta.3"
+version = "0.2.0-beta.4"
 dependencies = [
  "glam",
  "libm",
@@ -108,11 +108,11 @@ dependencies = [
 
 [[package]]
 name = "gource-mux"
-version = "0.2.0-beta.3"
+version = "0.2.0-beta.4"
 
 [[package]]
 name = "gource-render"
-version = "0.2.0-beta.3"
+version = "0.2.0-beta.4"
 dependencies = [
  "glam",
  "gource-core",
@@ -121,7 +121,7 @@ dependencies = [
 
 [[package]]
 name = "gource-render-webgl2"
-version = "0.2.0-beta.3"
+version = "0.2.0-beta.4"
 dependencies = [
  "gource-render",
  "js-sys",
@@ -132,14 +132,14 @@ dependencies = [
 
 [[package]]
 name = "gource-sources"
-version = "0.2.0-beta.3"
+version = "0.2.0-beta.4"
 dependencies = [
  "gource-core",
 ]
 
 [[package]]
 name = "gource-web"
-version = "0.2.0-beta.3"
+version = "0.2.0-beta.4"
 dependencies = [
  "gource-core",
  "gource-mux",

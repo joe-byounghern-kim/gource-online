@@ -429,7 +429,9 @@ test.describe('the start screen', () => {
       [/^Go to gource\.online/, 'https://gource.online'],
       [/^gource\.io/, 'https://gource.io'],
       [/^Gource on GitHub/, 'https://github.com/acaudwell/Gource'],
-      [/^Star it on GitHub/, 'https://github.com/joe-byounghern-kim/gource-online'],
+      // A star is asked for both: this player, and the Gource it is a port of.
+      [/^Star Gource Online/, 'https://github.com/joe-byounghern-kim/gource-online'],
+      [/^Star Gource(?! Online)/, 'https://github.com/acaudwell/Gource'],
     ] as const) {
       await expect(link(name)).toHaveAttribute('href', href);
       await expect(link(name)).toHaveAttribute('target', '_blank');

@@ -10,22 +10,85 @@ import { writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { SOURCE, USAGE, UsageError, parseOptions } from './args.js';
+import { SOURCE, UsageError, parseOptions, usage } from './args.js';
 import { GitError, findRepository, readHistory } from './git.js';
 import { isRemoteShell, openBrowser } from './open.js';
+import { count, failure, reporter, size } from './report.js';
+import { shown } from './style.js';
 import { startServer } from './server.js';
-import { style, useColor } from './style.js';
 
 /**
  * @typedef {object} Io
  * @property {string} cwd
  * @property {NodeJS.ProcessEnv} env
- * @property {NodeJS.WriteStream | { write(s: string): unknown, isTTY?: boolean }} out
- * @property {NodeJS.WriteStream | { write(s: string): unknown, isTTY?: boolean }} err
+ * @property {NodeJS.WriteStream | import('./report.js').Stream} out
+ * @property {NodeJS.WriteStream | import('./report.js').Stream} err
+ * @property {NodeJS.Platform} platform
  * @property {string} dist                 the bundled player (apps/player/dist)
  * @property {(url: string) => Promise<boolean>} open
- * @property {() => Promise<void>} stopped resolves when the user stops the server
+ * @property {typeof readHistory} read
+ * @property {() => Promise<Stop>} stopped starts listening for Ctrl+C; resolves with the signal when the user stops the command
+ * @property {(signal: Stop) => void} interrupted ends the process by `signal`, once its last line is written
  */
+
+/** @typedef {'SIGINT' | 'SIGTERM'} Stop */
+
+/** The exit status of a command that Ctrl+C ended before its work was done: 128 + SIGINT, as shells report it. */
+const INTERRUPTED = 130;
+/** A repeat of the signal within this long is npm's, not the person's (ms). */
+const ECHO_MS = 500;
+
+/**
+ * @typedef {object} SignalTarget
+ * @property {(name: Stop, listener: () => void) => unknown} on
+ * @property {(name: Stop, listener: () => void) => unknown} off
+ * @property {(pid: number, signal: Stop) => unknown} kill
+ * @property {(status: number) => unknown} exit
+ * @property {number} pid
+ * @property {NodeJS.Platform} platform
+ */
+
+/**
+ * Resolves with the signal when `proc` gets SIGINT or SIGTERM, and goes on listening.
+ *
+ * npm passes a signal on to its child a second time (`npx gource-online`), and a signal nobody listens for ends a
+ * process at once: before its last line, and by the signal instead of with a status. So the repeat that follows at
+ * once is ignored and the command ends in its own time. A later one is a person asking again, and ends it there.
+ *
+ * `end(signal)` stops listening and ends the process by that signal, as if nobody had listened: a shell then sees a
+ * command that the key ended, and a script stops there instead of going on. Windows sends no such signal; there the
+ * caller's status says it (130).
+ * @param {SignalTarget} [proc]
+ * @param {() => number} [now]
+ * @returns {Promise<Stop> & { end(signal: Stop): void }}
+ */
+export function stopSignal(proc = process, now = Date.now) {
+  /** @type {number | null} */
+  let first = null;
+  /** @type {(signal: Stop) => void} */
+  let done = () => {};
+  const listening = /** @type {Promise<Stop> & { end(signal: Stop): void }} */ (new Promise((resolve) => (done = resolve)));
+  /** @param {Stop} signal */
+  const heard = (signal) => {
+    if (first === null) {
+      first = now();
+      done(signal);
+    } else if (now() - first > ECHO_MS) {
+      listening.end(signal);
+      if (proc.platform === 'win32') proc.exit(INTERRUPTED);
+    }
+  };
+  const onInt = () => heard('SIGINT');
+  const onTerm = () => heard('SIGTERM');
+  listening.end = (signal) => {
+    proc.off('SIGINT', onInt);
+    proc.off('SIGTERM', onTerm);
+    if (proc.platform !== 'win32') proc.kill(proc.pid, signal);
+  };
+  proc.on('SIGINT', onInt);
+  proc.on('SIGTERM', onTerm);
+  return listening;
+}
 
 /** @returns {string} */
 export function version() {
@@ -35,18 +98,19 @@ export function version() {
 
 /** @returns {Io} */
 function processIo() {
+  /** @type {ReturnType<typeof stopSignal> | null} */
+  let listening = null;
   return {
     cwd: process.cwd(),
     env: process.env,
     out: process.stdout,
     err: process.stderr,
+    platform: process.platform,
     dist: fileURLToPath(new URL('../dist/', import.meta.url)),
     open: openBrowser,
-    stopped: () =>
-      new Promise((done) => {
-        process.once('SIGINT', () => done());
-        process.once('SIGTERM', () => done());
-      }),
+    read: readHistory,
+    stopped: () => (listening ??= stopSignal()),
+    interrupted: (signal) => listening?.end(signal),
   };
 }
 
@@ -75,14 +139,8 @@ export function privacyNotice(saving) {
  */
 export async function main(argv, overrides = {}) {
   const io = { ...processIo(), ...overrides };
-  const out = style(useColor(io.out, io.env));
-  const errStyle = style(useColor(io.err, io.env));
-  const say = (/** @type {string} */ s = '') => io.out.write(`${s}\n`);
-  // An error: what happened on the first line, after the command's name; what to do next below it.
-  const fail = (/** @type {string} */ s) => {
-    const [first, ...rest] = s.split('\n');
-    io.err.write(`${errStyle.red('gource-online:')} ${first}\n${rest.map((line) => `${line}\n`).join('')}`);
-  };
+  const report = reporter(io.out, io.env, io.platform);
+  const fail = failure(io.err, io.env, io.platform);
 
   let options;
   try {
@@ -93,43 +151,47 @@ export async function main(argv, overrides = {}) {
     return 2;
   }
   if (options.action === 'help') {
-    io.out.write(USAGE);
+    report.help(usage);
     return 0;
   }
   if (options.action === 'version') {
-    say(version());
+    io.out.write(`${version()}\n`);
     return 0;
   }
 
+  // From here Ctrl+C ends the command in its own time, whatever it is doing.
+  const stopped = io.stopped();
+  /** @type {Stop | null} */
+  let signal = null;
+  void stopped.then((heard) => (signal = heard));
   let repo;
   let history;
-  /** The longest count line drawn in place so far (in a terminal). */
-  let width = 0;
+  /** @type {import('./report.js').Reading | null} */
+  let reading = null;
   try {
     repo = findRepository(io.cwd);
-    say(out.bold(`gource-online ${version()}`));
-    say();
-    const [heading, ...points] = privacyNotice(options.output !== null);
-    say(out.bold(heading));
-    for (const point of points) say(point);
-    say();
-    say(`Reading the history of ${repo.root}`);
-    // In a terminal, the counts update in place; piped, only the final line is written.
-    const live = Boolean(io.out.isTTY);
-    let last = 0;
-    history = await readHistory(repo.root, (commits, bytes) => {
-      const now = Date.now();
-      if (!live || now - last < 100) return;
-      last = now;
-      const line = `  ${commits === 1 ? '1 commit' : `${count(commits)} commits`}, ${size(bytes)}`;
-      width = Math.max(width, line.length);
-      io.out.write(`\r${line}`);
-    });
-    const line = `  ${summary(history)}`;
-    io.out.write(`${live ? '\r' : ''}${line.padEnd(width)}\n`);
+    report.intro(version());
+    report.privacy(privacyNotice(options.output !== null));
+    reading = report.reading(repo.root);
+    const stop = new AbortController();
+    const read = io.read(repo.root, reading.progress, stop.signal);
+    const first = await Promise.race([read, stopped.then(() => null)]);
+    if (first === null) {
+      // Git ends with the signal it is sent. Its rejection is handled by the race above, and is nobody's to report.
+      stop.abort();
+      throw new GitError('stopped', '');
+    }
+    history = first;
+    reading.done(summary(history));
   } catch (err) {
+    reading?.failed();
     if (!(err instanceof GitError)) throw err;
-    if (width > 0) io.out.write('\n'); // end the count line drawn in place
+    if (err.code === 'stopped') {
+      report.stopped();
+      // Git may have heard the signal before this process did (Ctrl+C reaches both), or alone: end by the one it heard.
+      io.interrupted(signal ?? (err.signal === 'SIGTERM' ? 'SIGTERM' : 'SIGINT'));
+      return INTERRUPTED;
+    }
     fail(err.message);
     return 1;
   }
@@ -139,17 +201,15 @@ export async function main(argv, overrides = {}) {
     try {
       await writeFile(file, history.chunks);
     } catch (err) {
-      fail(`could not save the history to ${file}.\n  ${err instanceof Error ? err.message : String(err)}`);
+      fail(`could not save the history to ${shown(file)}.\n  ${shown(err instanceof Error ? err.message : String(err))}`);
       return 1;
     }
-    say();
-    say(`Saved the history to ${file}`);
-    say('Open this file in the Gource player to watch it later.');
+    report.saved(file);
     return 0;
   }
 
   if (!existsSync(resolve(io.dist, 'index.html'))) {
-    fail(`the player is missing from this package (${io.dist}).\nIf you built the package from source, run scripts/build-cli.sh first.`);
+    fail(`the player is missing from this package (${shown(io.dist)}).\nIf you built the package from source, run scripts/build-cli.sh first.`);
     return 1;
   }
   let server;
@@ -168,31 +228,14 @@ export async function main(argv, overrides = {}) {
     throw err;
   }
 
-  say();
-  say(out.bold('Gource is running at:'));
-  say();
   // The link on its own line and never styled, in a terminal or not: scripts and tests read it.
-  say(`  ${server.url}`);
-  say();
-  if (isRemoteShell(io.env)) {
-    say('This looks like an SSH session, so the link works on this machine only.');
-    say('To open it on your computer, forward the port from there:');
-    say();
-    say(`  ssh -L ${server.port}:127.0.0.1:${server.port} <this host>`);
-    say();
-    say('Or stop this and save the history to a file with --output history.gitlog.');
-    say('Press Ctrl+C to stop.');
-  } else if (options.open && (await io.open(server.url))) {
-    say('Opening it in your browser. Press Ctrl+C to stop.');
-  } else {
-    say('Open the link in your browser. Press Ctrl+C to stop.');
-  }
-  say();
-  // A plain line only (D18): the command makes no request, the page shows no link.
-  say(out.dim(HOSTED));
+  // The hosted site is a plain line only (D18): the command makes no request, the page shows no link.
+  const how = isRemoteShell(io.env) ? 'ssh' : options.open && (await io.open(server.url)) ? 'opened' : 'link';
+  report.serving(server, how, HOSTED);
 
-  await io.stopped();
+  await stopped;
   await server.close();
+  report.stopped();
   return 0;
 }
 
@@ -219,16 +262,4 @@ function day(seconds) {
   const d = new Date(seconds * 1000);
   const two = (/** @type {number} */ n) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
-}
-
-/** @param {number} n */
-function count(n) {
-  return n.toLocaleString('en-US');
-}
-
-/** @param {number} bytes */
-function size(bytes) {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }

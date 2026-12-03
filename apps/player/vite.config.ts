@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
-import { buildSourceRef, PUBLIC_REPO_URL } from './src/build-info';
+import { buildSourceRef, linkPreview, PUBLIC_REPO_URL } from './src/build-info';
 import { playerConfig, playerHeaders } from './src/headers';
 
 // The player's handoff settings are fixed at build time (apps/player/README.md):
@@ -46,6 +46,8 @@ export default defineConfig(({ command }) => {
   const files = new Map([...ASSETS, ...(test ? samples() : [])]);
   const plugin: Plugin = {
     name: 'gource-player-files',
+    // What a shared link to the player is shown with (src/build-info.ts, linkPreview): tags only, no file.
+    transformIndexHtml: () => linkPreview(config.senders).map((attrs) => ({ tag: 'meta', attrs, injectTo: 'head' as const })),
     generateBundle() {
       this.emitFile({ type: 'asset', fileName: '_headers', source: playerHeaders(config) });
       for (const [fileName, url] of files) this.emitFile({ type: 'asset', fileName, source: readFileSync(url) });

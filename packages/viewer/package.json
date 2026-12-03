@@ -1,7 +1,7 @@
 {
   "name": "@gource-online/viewer",
   "private": true,
-  "version": "0.2.0-beta.3",
+  "version": "0.2.0-beta.4",
   "description": "Gource's renderer as a custom element, <gource-viewer>: the WebAssembly engine, the log parser worker and the canvas",
   "license": "GPL-3.0-or-later",
   "type": "module",
@@ -20,8 +20,8 @@
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.7",
     "typescript": "^7.0.2",
-    "vite": "^8.3.5"
+    "vite": "^8.3.8"
   }
 }

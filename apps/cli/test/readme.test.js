@@ -32,7 +32,7 @@ test('the page may connect to this server only, and no page may embed it', () =>
 test('the hosted site is named as plain text, which the command never contacts', () => {
   assert.match(section, /names the hosted site, gource\.online, as plain text/);
   assert.match(HOSTED, /https:\/\/gource\.online$/);
-  for (const file of ['../src/main.js', '../src/server.js', '../src/git.js', '../src/open.js', '../src/args.js', '../src/style.js']) {
+  for (const file of ['../src/main.js', '../src/server.js', '../src/git.js', '../src/open.js', '../src/args.js', '../src/style.js', '../src/report.js']) {
     const src = readFileSync(new URL(file, import.meta.url), 'utf8');
     assert.doesNotMatch(src, /\bfetch\(|https?\.request\(|https?\.get\(|'node:(?:https|net|tls|dgram|dns)'|\bconnect\(/, file);
   }

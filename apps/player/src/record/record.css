@@ -69,7 +69,34 @@
   padding: 14px 16px 10px;
   border-bottom: 1px solid var(--border);
 }
-.rec-head .icon-record {
+/* The state mark beside the title: red for the record mark, a recording in progress and a failure (the error box's
+   red); green for a saved video. Orange is for cautions in the body only. */
+.rec-state {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  color: var(--red);
+}
+.rec-state .icon {
+  width: 20px;
+  height: 20px;
+}
+.rec-state[data-state='done'] {
+  background: rgba(98, 210, 111, 0.16);
+  color: var(--green);
+}
+.rec-state[data-state='done'] .icon,
+.rec-state[data-state='failed'] .icon {
+  width: 16px;
+  height: 16px;
+  stroke-width: 2.5;
+}
+.rec-state[data-state='failed'] {
+  background: rgba(239, 91, 91, 0.16);
   color: var(--red);
 }
 .rec-title {
@@ -370,8 +397,45 @@
   background: rgba(239, 91, 91, 0.1);
 }
 
+.rec-saved {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  margin-bottom: 12px;
+}
+.rec-saved > .icon {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  margin-top: 2px;
+  color: var(--muted);
+}
 .rec-saved-name {
+  margin: 0;
   word-break: break-all;
+}
+.rec-saved-facts {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.rec-local,
+.rec-caution {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+}
+.rec-local {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.rec-local .icon,
+.rec-caution .icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 1px;
 }
 
 @media (prefers-reduced-motion: reduce) {

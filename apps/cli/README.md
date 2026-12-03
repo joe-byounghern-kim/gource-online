@@ -8,7 +8,7 @@ cd your-repository
 npx -y gource-online@<version>
 ```
 
-Pin the version you mean to run, such as `npx -y gource-online@0.2.0-beta.3`, or use the
+Pin the version you mean to run, such as `npx -y gource-online@0.2.0-beta.4`, or use the
 `beta` dist-tag (`npx -y gource-online@beta`); the player's start screen shows the command
 with the version it belongs to.
 
@@ -18,10 +18,42 @@ statistics, all on your computer. Works with any repository, private or public, 
 host or none.
 
 Before it reads anything, it says what it reads and where it goes; then it prints the link
-(on a line of its own) and keeps serving until you press Ctrl+C:
+(on a line of its own) and keeps serving until you press Ctrl+C. In a terminal each step shows
+its state as a mark: a spinner with the counts while git runs, a green tick once the history is
+read, a green dot while the server runs:
 
 ```
-gource-online 0.2.0-beta.3
+
+  ◆ Gource Online 0.2.0-beta.4
+
+  Your history stays on this computer.
+  • Reads names, emails, dates, subjects and file paths, never file contents.
+  • Shows them in your browser from 127.0.0.1. Nothing is uploaded.
+  • Inspect the code: https://github.com/joe-byounghern-kim/gource-online
+
+  ✓ Read the history of /home/you/your-repository
+    456 commits, 204.0 KB, 2024-03-01 to 2026-11-17
+
+  ● Gource is running at:
+
+  http://127.0.0.1:60766/#src=%2F5538af5c08b44aae2f1d65d366ae5277%2Fyour-repository.gitlog&title=your-repository
+
+  Opening it in your browser. Press Ctrl+C to stop.
+
+  Public repositories and sign-in features: https://gource.online
+
+  ○ Stopped.
+```
+
+Anywhere else it is the text below, all of it ASCII, and this text does not change with the marks.
+Piped or redirected, with `NO_COLOR` set, `FORCE_COLOR=0` or `TERM=dumb`, it has no escape codes
+at all. A terminal that takes colour but cannot draw the marks (the Linux console, the classic
+Windows console, a session whose locale is not UTF-8) gets the same text with bold headings and
+the counts updating in place. A `FORCE_COLOR` set by a CI service or a test runner does not add
+codes to piped output. The link itself is never styled.
+
+```
+gource-online 0.2.0-beta.4
 
 Your history stays on this computer.
   - Reads names, emails, dates, subjects and file paths, never file contents.
@@ -40,20 +72,31 @@ Opening it in your browser. Press Ctrl+C to stop.
 Public repositories and sign-in features: https://gource.online
 ```
 
-In a terminal a few headings are bold, the last line is dim and the counts update while git
-runs; the link itself is never styled. Piped or redirected, with `NO_COLOR` set,
-`FORCE_COLOR=0` or `TERM=dumb`, the output is plain text (a `FORCE_COLOR` set by a CI
-service or a test runner does not add codes to piped output). All of it is ASCII.
+Errors go to standard error: what happened, then what to do.
 
-Errors go to standard error, one line saying what happened and the next what to do:
+```
+  ✗ /home/you is not inside a git repository.
+    Run it from your project's folder: cd into the repository, then npx gource-online.
+```
+
+As plain text, the first line starts with the command's name:
 
 ```
 gource-online: /home/you is not inside a git repository.
 Run it from your project's folder: cd into the repository, then npx gource-online.
 ```
 
-Exit status: 0 when stopped with Ctrl+C or after `--output`, 1 when it cannot run (no git, no
-repository, no commits, the port is taken), 2 for an unknown option or argument.
+Ctrl+C stops it while it reads the history and while it serves, and it ends by itself: under `npx`
+too, where npm passes the signal on a second time. Pressing it again later ends it there. While
+`--output` writes the file, the file is saved first.
+
+Exit status: 0 when Ctrl+C stops the server or after `--output`; 1 when it cannot run (no git, no
+repository, no commits, the port is taken, git failed); 2 for an unknown option or argument. When
+Ctrl+C stops it before the history is read, it ends by that signal, as a command that does not
+handle the key would: a shell shows 130, and a script stops there.
+
+A control character in a folder's name is printed as `?`, so a name cannot recolour the terminal
+or draw a line of its own.
 
 ## What it reads, and where it goes
 
@@ -90,6 +133,8 @@ Emails and trailers are only used to recognise AI agents in the browser; they ar
 -h, --help         Show this help
 -v, --version      Show the version (only the version, for scripts)
 ```
+
+`--help` also shows examples.
 
 On a machine reached over SSH, forward the port it prints
 (`ssh -L <port>:127.0.0.1:<port> <host>`) and open the link on your computer, or make a

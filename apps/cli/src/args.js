@@ -9,13 +9,18 @@ import { parseArgs } from 'node:util';
 /** Where the command's source can be read: the public repository (package.json `repository`). */
 export const SOURCE = 'https://github.com/joe-byounghern-kim/gource-online';
 
-export const USAGE = `Usage: npx gource-online [options]
+/**
+ * The help text. `bold` marks its headings (in a terminal; plain text elsewhere).
+ * @param {(s: string) => string} [bold]
+ */
+export function usage(bold = (s) => s) {
+  return `${bold('Usage:')} npx gource-online [options]
 
 Plays your git repository's history in the browser. Run it anywhere inside
 the repository: it reads the history with git, serves Gource from 127.0.0.1
 and opens it in your browser. Nothing is uploaded.
 
-Options:
+${bold('Options:')}
   --port <n>         Port on 127.0.0.1 (default: any free port)
   --no-open          Print the link instead of opening the browser
   --output <file>    Save the history to <file> and exit, to open it in the
@@ -23,8 +28,18 @@ Options:
   -h, --help         Show this help
   -v, --version      Show the version
 
+${bold('Examples:')}
+  npx gource-online                   Play this repository's history
+  npx gource-online --port 8080       Serve it on a port you choose
+  npx gource-online --no-open         Print the link, open no browser
+  npx gource-online --output history.gitlog
+                                      Save the history to play it later
+
 Source (GPL-3.0-or-later): ${SOURCE}
 `;
+}
+
+export const USAGE = usage();
 
 /**
  * @typedef {object} Options

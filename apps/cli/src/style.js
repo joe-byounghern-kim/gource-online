@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // @ts-check
 
-// A little emphasis in a terminal, and none anywhere else: plain text when
+// Colour in a terminal, and none anywhere else: plain text when
 // the output is piped or redirected, when NO_COLOR or NODE_DISABLE_COLORS is
 // set (no-color.org), when FORCE_COLOR is "0" or "false", or TERM is dumb.
 // FORCE_COLOR never adds codes to piped output: CI services and test runners
@@ -12,6 +12,9 @@
  * @property {(s: string) => string} bold
  * @property {(s: string) => string} dim
  * @property {(s: string) => string} red
+ * @property {(s: string) => string} green
+ * @property {(s: string) => string} yellow
+ * @property {(s: string) => string} cyan
  */
 
 /**
@@ -35,6 +38,51 @@ const plain = (/** @type {string} */ s) => s;
  * @returns {Style}
  */
 export function style(color) {
-  if (!color) return { bold: plain, dim: plain, red: plain };
-  return { bold: sgr('1', '22'), dim: sgr('2', '22'), red: sgr('31', '39') };
+  if (!color) return { bold: plain, dim: plain, red: plain, green: plain, yellow: plain, cyan: plain };
+  return {
+    bold: sgr('1', '22'),
+    dim: sgr('2', '22'),
+    red: sgr('31', '39'),
+    green: sgr('32', '39'),
+    yellow: sgr('33', '39'),
+    cyan: sgr('36', '39'),
+  };
+}
+
+/** Windows terminals that draw Unicode marks (TERM values and the variables each one sets). */
+const WINDOWS_UNICODE_TERM = ['xterm-256color', 'alacritty', 'rxvt-unicode', 'rxvt-unicode-256color'];
+
+/**
+ * Whether the terminal can draw marks such as a tick or a spinner. The Linux
+ * console's font holds few symbols, and a session whose locale names another
+ * encoding (ISO-8859-1, or plain C) would show the marks' bytes as other
+ * letters; a session that names no locale is taken to be UTF-8, as terminals
+ * are today. On Windows only the newer terminals draw them (Windows Terminal,
+ * VS Code, JetBrains, Cmder and those that name an xterm), not the classic
+ * console.
+ * @param {NodeJS.ProcessEnv} env
+ * @param {NodeJS.Platform} [platform]
+ */
+export function useUnicode(env, platform = process.platform) {
+  if (platform !== 'win32') {
+    // The first of these that is set decides the encoding (POSIX).
+    const locale = env.LC_ALL || env.LC_CTYPE || env.LANG || '';
+    return env.TERM !== 'linux' && (locale === '' || /utf-?8/i.test(locale));
+  }
+  return (
+    Boolean(env.WT_SESSION) ||
+    env.TERM_PROGRAM === 'vscode' ||
+    env.TERMINAL_EMULATOR === 'JetBrains-JediTerm' ||
+    env.ConEmuTask === '{cmd::Cmder}' ||
+    WINDOWS_UNICODE_TERM.includes(env.TERM ?? '')
+  );
+}
+
+/**
+ * A path or a name as it is shown: a control character in it (a folder may be named with an escape sequence or a
+ * line break) is shown as `?`, so a name cannot recolour the terminal, retitle it or draw a line of its own.
+ * @param {string} text
+ */
+export function shown(text) {
+  return text.replace(/[\u0000-\u001f\u007f-\u009f]/g, '?');
 }

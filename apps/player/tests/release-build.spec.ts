@@ -38,6 +38,33 @@ test('a release build has no test hooks or sample logs, ignores the test switche
     for (const hook of [/__gource\b/, /mock-record/, /fixed-dt/]) expect(code, String(hook)).not.toMatch(hook);
     const headers = readFileSync(join(dir, '_headers'), 'utf8');
     expect(headers).not.toContain('127.0.0.1');
+    // A shared link's preview: this build names no hosted site, so it has no picture and no rule for search engines.
+    const html = readFileSync(join(dir, 'index.html'), 'utf8');
+    expect(html).toContain('<title>Gource player</title>');
+    expect(html).toContain('<meta property="og:title" content="Watch a project&#39;s history grow">');
+    expect(html).toContain('<meta name="twitter:card" content="summary">');
+    for (const absent of ['og:image', 'og:site_name', 'name="robots"', 'gource.online/og.jpg']) expect(html, absent).not.toContain(absent);
+
+    // A build for the hosted site, as release.yml makes it: that site's picture, and no search results.
+    const hosted = mkdtempSync(join(tmpdir(), 'gource-player-hosted-'));
+    try {
+      execFileSync('pnpm', ['exec', 'vite', 'build', '--outDir', hosted, '--emptyOutDir'], {
+        cwd: fileURLToPath(new URL('../', import.meta.url)),
+        env: { ...env, GOURCE_PLAYER_SENDERS: 'https://pages.example.org https://staging.gource.online https://gource.online', GOURCE_SOURCE_REF: 'v9.9.9-test' },
+        stdio: 'pipe',
+      });
+      const page = readFileSync(join(hosted, 'index.html'), 'utf8');
+      expect(page).toContain('<title>Gource player</title>');
+      expect(page).toContain('<meta property="og:image" content="https://staging.gource.online/og.jpg">');
+      expect(page).toContain('<meta property="og:site_name" content="Gource Online">');
+      expect(page).toContain('<meta name="twitter:card" content="summary_large_image">');
+      expect(page).toContain('<meta name="robots" content="noindex">');
+      // The same files as any release build: the hosted deployment checks the list.
+      const files = (root: string) => readdirSync(root, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => join(e.parentPath, e.name).slice(root.length + 1).replace(/-[A-Za-z0-9_-]{8}\./, '.')).sort();
+      expect(files(hosted)).toEqual(files(dir));
+    } finally {
+      rmSync(hosted, { recursive: true, force: true });
+    }
 
     const policy = /^ {2}Content-Security-Policy: (.+)$/m.exec(headers)![1]!;
     const requested: string[] = [];
