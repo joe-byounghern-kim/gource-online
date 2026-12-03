@@ -8,7 +8,7 @@
 // choice; `done`, `failed` and `cancelled` end it.
 
 import { SNAPSHOT_OPTION_KEYS, SNAPSHOT_RECORD_KEYS } from '@gource-online/protocol';
-import { h } from '../dom';
+import { h, icon } from '../dom';
 import { failureCode } from '../events';
 import { playerHost } from '../host';
 import type { GourceApp } from '@gource-online/viewer';
@@ -189,11 +189,14 @@ export class RecordDialog {
   private sourceConfirmed = false;
   private recipeNote = '';
   private finishedBlob: Blob | null = null;
+  /** The header's state mark: what the dialog's title says, in colour and shape, so an ending is not read as a recording. */
+  private readonly stateEl: HTMLElement;
 
   constructor(host: RecordHost, cb: DialogCallbacks) {
     this.host = host;
     this.cb = cb;
     this.titleEl = h('h2.rec-title#rec-title', {}, 'Record video');
+    this.stateEl = h('span.rec-state', { 'data-state': 'record' }, recordIcon());
     this.body = h('div.rec-body');
     this.foot = h('div.rec-foot');
     this.live = h('div.rec-live', { 'aria-live': 'polite', role: 'status' });
@@ -201,7 +204,7 @@ export class RecordDialog {
     this.panel = h(
       'section.rec-dialog',
       { role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'rec-title', tabindex: -1 },
-      h('header.rec-head', {}, recordIcon(), this.titleEl, close),
+      h('header.rec-head', {}, this.stateEl, this.titleEl, close),
       hooksActive() ? h('p.rec-testmode', {}, 'Test mode: nothing will be saved.') : null,
       this.body,
       this.foot,
@@ -555,7 +558,7 @@ export class RecordDialog {
 
   private showConfig(): void {
     this.screen = 'config';
-    this.titleEl.textContent = 'Record video';
+    this.setHead('Record video', 'record');
     const f = this.form;
     this.refs = {};
     const changed = (key: string) => {
@@ -1357,7 +1360,7 @@ export class RecordDialog {
   private showConfirm(): void {
     const p = this.plan!;
     this.screen = 'confirm';
-    this.titleEl.textContent = 'Confirm recording';
+    this.setHead('Confirm recording', 'record');
     const o = this.options();
     const rows: Array<[string, string]> = [
       ['Size', `${p.width}x${p.height}`],
@@ -1546,7 +1549,7 @@ export class RecordDialog {
 
   private showProgress(plan: RecordPlan, codec: string): void {
     this.screen = 'progress';
-    this.titleEl.textContent = 'Recording';
+    this.setHead('Recording', 'live');
     const thumb = h('canvas.rec-thumb', { width: 192, height: Math.max(1, Math.round((192 * plan.height) / plan.width)), 'aria-hidden': 'true' });
     this.thumbCtx = thumb.getContext('2d');
     const bar = h('div.rec-bar', { role: 'progressbar', 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': 0, 'aria-label': 'Recording progress' }, h('span.rec-bar-fill'));
@@ -1725,13 +1728,26 @@ export class RecordDialog {
     }
   }
 
+  /**
+   * The title and its state mark. Red is the record mark, a recording in progress and a failure (a red alert, like the
+   * error box below it); a saved video is a green check. Orange stays for cautions in the body, so one mark never means
+   * both "saved, but shorter" and "failed". A discarded recording has no mark: nothing was kept, and the icon set's
+   * only "no" glyph is the X of the Close button beside the title.
+   */
+  private setHead(title: string, state: 'record' | 'live' | 'done' | 'failed' | 'discarded'): void {
+    this.titleEl.textContent = title;
+    this.stateEl.dataset.state = state;
+    this.stateEl.hidden = state === 'discarded';
+    this.stateEl.replaceChildren(...kids(state === 'done' ? icon('check') : state === 'failed' ? icon('alert') : state === 'discarded' ? null : recordIcon()));
+  }
+
   private showDone(): void {
     const r = this.result!;
     const p = this.plan!;
     const c = this.choice?.candidate;
     this.screen = 'done';
     playerHost.track('recording_finished', planProps(p));
-    this.titleEl.textContent = 'Saved';
+    this.setHead('Video saved', 'done');
     const name = this.sink?.name ?? '';
     this.sourceConfirmed = false;
     this.buildSidecars();
@@ -1741,10 +1757,13 @@ export class RecordDialog {
     } catch {
       stats = {};
     }
+    // Cautions: the video holds less than was asked for. Notes: worth knowing, nothing missing (an ending at the length
+    // the person set is expected, so it is a note, not a caution).
+    const cautions: Array<string> = [];
     const notes: Array<string> = [];
-    if (r.reason === 'cap') notes.push(`Stopped at the ${formatBytes(BLOB_CAP)} in-memory limit (${clock(r.durationS)} of about ${clock((p.estimate.frames ?? p.estimate.upper_frames) / p.fps)} recorded); use Chrome or Edge to save to disk.`);
-    if (r.reason === 'save') notes.push('Stopped early: the file holds the frames recorded so far.');
-    if (r.limit) notes.push('The video reached its maximum length.');
+    if (r.reason === 'cap') cautions.push(`Stopped at the ${formatBytes(BLOB_CAP)} in-memory limit (${clock(r.durationS)} of about ${clock((p.estimate.frames ?? p.estimate.upper_frames) / p.fps)} recorded); use Chrome or Edge to save to disk.`);
+    if (r.reason === 'save') cautions.push('Stopped early: the file holds the frames recorded so far.');
+    if (r.limit) notes.push('It ends at the maximum length you set.');
     if ((stats.atlas_evictions ?? 0) > 0) notes.push('Some labels were drawn from a smaller font cache.');
     if (r.recipeDropped) notes.push('The recipe was too large to embed; use the recipe file.');
     const blob = r.blob ?? null;
@@ -1762,11 +1781,21 @@ export class RecordDialog {
           return h('label.rec-check', {}, input, h('span', {}, `Include the source (${this.host.source.path}) and its commit in the recipe`));
         })()
       : null;
+    // What the person needs first: which file, how long and how large, and that it stayed here. The encoding is folded.
     this.body.replaceChildren(...kids(
-      h('p.rec-saved-name', {}, h('strong', {}, name)),
-      h('p', {}, `${clock(r.durationS)}, ${formatCount(r.frames)} frames, ${formatBytes(r.bytes)}, ${p.width}x${p.height}, ${p.fps} fps, ${profileName(r.codec)} (${r.codec})${c ? `, encoder ${hardwareWords(c.hardware_acceleration)}` : ''}`),
-      h('p', {}, this.sink?.kind === 'file' ? 'Stored on this computer where you chose. Nothing was uploaded.' : 'Stored on this computer (downloaded). Nothing was uploaded.'),
+      h('div.rec-saved', {},
+        icon('file'),
+        h('div', {},
+          h('p.rec-saved-name', {}, h('strong', {}, name)),
+          h('p.rec-saved-facts', {}, `${clock(r.durationS)} · ${p.width}x${p.height} · ${p.fps} fps · ${formatBytes(r.bytes)}`))),
+      h('p.rec-local', {}, icon('lock'), h('span', {}, this.sink?.kind === 'file' ? 'Saved on this computer, where you chose. Nothing was uploaded.' : 'Saved on this computer, in your downloads. Nothing was uploaded.')),
+      ...cautions.map((n) => h('p.rec-warn.rec-caution', {}, icon('alert'), h('span', {}, n))),
       ...notes.map((n) => h('p.rec-note', {}, n)),
+      h('details.rec-details', {}, h('summary', {}, 'Technical details'),
+        h('dl.rec-facts', {},
+          h('dt', {}, 'Frames'), h('dd', {}, formatCount(r.frames)),
+          h('dt', {}, 'Codec'), h('dd', {}, `${profileName(r.codec)} (${r.codec})`),
+          ...(c ? [h('dt', {}, 'Encoder'), h('dd', {}, hardwareWords(c.hardware_acceleration))] : []))),
       confirm,
     ));
     const again = h('button.btn', { type: 'button', onclick: () => this.recordAgain() }, 'Record again');
@@ -1805,7 +1834,7 @@ export class RecordDialog {
     const e = this.runError ?? { code: 'internal', text: 'Unknown error' };
     this.screen = 'failed';
     playerHost.track('recording_failed', { ...(this.plan ? planProps(this.plan) : {}), reason: failureCode(e.code) });
-    this.titleEl.textContent = 'Recording stopped';
+    this.setHead('Recording stopped', 'failed');
     this.body.replaceChildren(...kids(
       h('p.rec-error-box', { role: 'alert', 'data-code': e.code }, errorText(e)),
       canSave ? h('p', {}, 'The frames recorded so far can still be saved.') : null,
@@ -1825,7 +1854,7 @@ export class RecordDialog {
 
   private showCancelled(): void {
     this.screen = 'cancelled';
-    this.titleEl.textContent = 'Recording discarded';
+    this.setHead('Recording discarded', 'discarded');
     const sink = this.sink;
     this.body.replaceChildren(...kids(
       h(

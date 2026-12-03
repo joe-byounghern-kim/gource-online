@@ -2,7 +2,7 @@
 // @ts-check
 
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
@@ -81,4 +81,60 @@ test('the oldest and newest commit times are kept across any chunk boundary', ()
   const none = new CommitCounter();
   none.push(Buffer.from('user:a'));
   assert.deepEqual([none.commits, none.earliest, none.latest], [1, null, null]);
+});
+
+/**
+ * Runs `body` with a stand-in for git first on the PATH: for the log it prints one commit, then runs `then`.
+ * @param {string} then  shell code
+ * @param {() => Promise<void>} body
+ */
+async function withFakeGit(then, body) {
+  const bin = tempDir();
+  writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase "$*" in\n  *rev-parse*) pwd ;;\n  *) printf 'user:Jane Doe\\n1700000000\\nm1:\\n\\n'; ${then} ;;\nesac\n`);
+  chmodSync(join(bin, 'git'), 0o755);
+  const path = process.env.PATH;
+  process.env.PATH = `${bin}:${path}`;
+  try {
+    await body();
+  } finally {
+    process.env.PATH = path;
+  }
+}
+
+test('a read that is stopped ends git at once, and says it was stopped', { skip: process.platform === 'win32' }, async () => {
+  await withFakeGit('exec sleep 30', async () => {
+    const stop = new AbortController();
+    const started = Date.now();
+    const read = readHistory(tempDir(), () => stop.abort(), stop.signal);
+    // Its own stop names no signal: this process heard none.
+    await assert.rejects(read, (err) => err instanceof GitError && err.code === 'stopped' && err.signal === null);
+    assert.ok(Date.now() - started < 5000, 'git was waited for');
+  });
+});
+
+test('git ended by Ctrl+C is a stop; git ended by any other signal failed, and says which', { skip: process.platform === 'win32' }, async () => {
+  for (const [signal, code] of /** @type {const} */ ([['INT', 'stopped'], ['TERM', 'stopped'], ['HUP', 'stopped'], ['KILL', 'git_failed'], ['SEGV', 'git_failed']])) {
+    await withFakeGit(`kill -${signal} $$`, async () => {
+      await assert.rejects(readHistory(tempDir()), (err) => {
+        assert.ok(err instanceof GitError, signal);
+        assert.equal(err.code, code, signal);
+        assert.equal(err.signal, code === 'stopped' ? `SIG${signal}` : null, signal);
+        if (code === 'git_failed') assert.match(err.message, new RegExp(`^git log ended on SIG${signal} before it had read the history\\.\\n`), signal);
+        return true;
+      });
+    });
+  }
+});
+
+test('finding the repository stopped by Ctrl+C is a stop, not a folder outside a repository', { skip: process.platform === 'win32' }, async () => {
+  const bin = tempDir();
+  writeFileSync(join(bin, 'git'), '#!/bin/sh\nkill -INT $$\n');
+  chmodSync(join(bin, 'git'), 0o755);
+  const path = process.env.PATH;
+  process.env.PATH = `${bin}:${path}`;
+  try {
+    assert.throws(() => findRepository(tempDir()), (err) => err instanceof GitError && err.code === 'stopped' && err.signal === 'SIGINT');
+  } finally {
+    process.env.PATH = path;
+  }
 });

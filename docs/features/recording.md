@@ -157,16 +157,20 @@ Cancel choice:
 
 ```
 +--------------------------------------------------------------+
-| Saved  owner-repo_1920x1080_30fps_2026-10-02.mp4              |
-|  6:10, 11,100 frames, 61 MB, H.264 High                       |
-|  Stored on this computer. Nothing was uploaded.               |
-|  [Copy reproduce link] [Download recipe (.json)] [Record again] |
+| (check) Video saved                                      [X] |
+|  [file] owner-repo_1920x1080_30fps_2026-10-02.mp4            |
+|         6:10 · 1920x1080 · 30 fps · 61 MB                    |
+|  [lock] Saved on this computer, in your downloads. Nothing   |
+|         was uploaded.                                        |
+|  > Technical details        (frames, codec, encoder; folded) |
+|  [Download video] [Download recipe (.json)]                  |
+|                                       [Record again] [Close] |
 +--------------------------------------------------------------+
 ```
 
 | id | Requirement | M |
 |---|---|---|
-| REC-23 | On success: the file name, duration, frame count, size, resolution, the encoder candidate accepted (REC-13), a **Open** link (only for the Blob sink: a download link; for File System Access the picker already saved it), **Copy reproduce link**, **Download recipe (.json)** and **Record again**. The text states clearly that the file is stored on this computer and was not uploaded. | M1 |
+| REC-23 | On success: the title "Video saved" with a green check (the header's mark follows the dialog's state: the red record mark while setting up and recording, a red alert beside "Recording stopped" when an error ends it, no mark when the recording is discarded), then the file name with its duration, resolution, frame rate and size, and a line that states clearly that the file is stored on this computer and was not uploaded. Frame count, codec and the encoder candidate accepted (REC-13) are folded under **Technical details**. An ending with less than was asked for (stopped early, the in-memory cap) is an orange caution; ending at the length the person set is a plain note. Actions: **Download video** (only for the Blob sink: a download link; for File System Access the picker already saved it), **Download recipe (.json)**, **Record again** and **Close**. The player offers no **Copy reproduce link**: REC-73's link is the hosted page's address format, and the player's address is its own fragment. | M1 |
 | REC-24 | The browser's own notification is not used; the tab title is prefixed with "[Done]" when the page is hidden at completion, and reset on focus. | M2 |
 
 ## 5. Design
@@ -927,7 +931,7 @@ Scope of M1 as a whole: REC-1, REC-2, REC-4 to REC-6 (presets above), REC-8 to R
 1. Open a loaded run and press **Record video** (or `Alt+R`): the dialog opens with 1920x1080, 30 fps, High quality, the viewer's speed and an "up to" length.
 2. Change speed to 2 seconds per day, choose "From current position" or leave "Whole history", and press **Record...**.
 3. Pick a file name in the browser's save dialog; a progress panel shows frames, elapsed time, ETA and the file size so far, while a banner says the live view is paused.
-4. When it finishes: "Saved ... Stored on this computer. Nothing was uploaded." with **Copy reproduce link** and **Download recipe (.json)**.
+4. When it finishes: a green check and "Video saved", the file with its length, resolution, frame rate and size ("6:10 · 1920x1080 · 30 fps · 61 MB"), "Saved on this computer ... Nothing was uploaded." and **Download recipe (.json)**.
 5. Open the `.mp4` in any player: it plays, seeks and shows the run as it looked in the viewer, at the chosen size.
 Not in M1: preview thumbnail, square and vertical sizes, date range, loop, the embedded recipe, the "about" estimate.
 

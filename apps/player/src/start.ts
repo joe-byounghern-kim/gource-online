@@ -10,6 +10,9 @@ import { shellLogCommand } from '@gource-online/protocol';
 import { npxCommand, PUBLIC_REPO_URL } from './build-info';
 import { h, icon } from './dom';
 
+/** Gource itself, by Andrew Caudwell: what this player is a port of. */
+const GOURCE_REPO_URL = 'https://github.com/acaudwell/Gource';
+
 /** The file the git command writes. The file picker offers `.gitlog`. */
 export const GIT_LOG_FILE = 'history.gitlog';
 
@@ -159,14 +162,20 @@ export function startScreen(options: StartScreenOptions): StartScreen {
         {},
         'Gource is the software version control visualization created by Andrew Caudwell. This player is an independent port of it to the browser, in Rust and WebAssembly, and free software under the GPL-3.0-or-later like Gource. It is not made or endorsed by Gource\'s author.',
       ),
-      h('p.start-links', {}, outLink('https://gource.io', 'start-link', 'gource.io'), outLink('https://github.com/acaudwell/Gource', 'start-link', 'Gource on GitHub')),
+      h('p.start-links', {}, outLink('https://gource.io', 'start-link', 'gource.io'), outLink(GOURCE_REPO_URL, 'start-link', 'Gource on GitHub')),
     ),
     h(
       'section',
       { 'aria-labelledby': 'start-about-source' },
       h('h3', { id: 'start-about-source' }, 'Open source'),
-      h('p', {}, 'Gource Online is developed in the open. If you like it, a star on GitHub helps other people find it.'),
-      h('p.start-links', {}, outLink(PUBLIC_REPO_URL, 'btn btn-small start-star', icon('star'), 'Star it on GitHub')),
+      h('p', {}, 'Gource Online is developed in the open, and it stands on Gource. If you like it, a star for each on GitHub helps other people find them.'),
+      // Both, side by side: this player would not exist without Gource.
+      h(
+        'p.start-links',
+        {},
+        outLink(PUBLIC_REPO_URL, 'btn btn-small start-star', icon('star'), 'Star Gource Online'),
+        outLink(GOURCE_REPO_URL, 'btn btn-small start-star', icon('star'), 'Star Gource'),
+      ),
     ),
     options.licence,
   );

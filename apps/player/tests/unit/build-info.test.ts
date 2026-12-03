@@ -2,7 +2,7 @@
 
 import { expect, test } from '@playwright/test';
 
-import { buildSourceRef, CLI_VERSION, hostedSiteUrl, npxCommand, PUBLIC_REPO_URL, REPO_URL, SOURCE_REF, sourceUrl } from '../../src/build-info';
+import { buildSourceRef, CLI_VERSION, hostedSite, hostedSiteUrl, linkPreview, npxCommand, PUBLIC_REPO_URL, REPO_URL, SHARE_IMAGE, SOURCE_REF, sourceUrl } from '../../src/build-info';
 
 const PUBLIC = 'https://github.com/joe-byounghern-kim/gource-online';
 
@@ -54,6 +54,44 @@ test('the hosted site: the gource.online origin the build lets hand over logs, e
   expect(hostedSiteUrl([])).toBe('https://gource.online');
   expect(hostedSiteUrl(['https://pages.example.org'])).toBe('https://gource.online');
   expect(hostedSiteUrl(['https://gource.online.example.org', 'http://127.0.0.1:5173', 'http://staging.gource.online'])).toBe('https://gource.online');
+});
+
+test('a shared link previews by the page\'s own tags: the hosted site\'s name and picture only in a build for it', () => {
+  const tag = (tags: ReturnType<typeof linkPreview>, key: string) => tags.find((t) => ('property' in t ? t.property : t.name) === key)?.content;
+  // A self-hosted build and the CLI's copy: what the page is, and nobody else's picture or rules for search engines.
+  for (const senders of [[], ['https://pages.example.org'], ['http://127.0.0.1:5173'], ['https://gource.online.example.org'], ['http://staging.gource.online']]) {
+    const tags = linkPreview(senders);
+    expect(hostedSite(senders)).toBeNull();
+    expect(tags.map((t) => ('property' in t ? t.property : t.name))).toEqual(['og:type', 'og:title', 'og:description', 'twitter:card']);
+    expect(tag(tags, 'og:type')).toBe('website');
+    expect(tag(tags, 'og:title')).toBe('Watch a project\'s history grow');
+    expect(tag(tags, 'og:description')).toContain('Gource player');
+    expect(tag(tags, 'twitter:card')).toBe('summary');
+  }
+  // A build for the hosted site, production or staging: that site's picture, by its full address.
+  for (const [senders, site] of [
+    [['https://gource.online'], 'https://gource.online'],
+    [['https://pages.example.org', 'https://staging.gource.online'], 'https://staging.gource.online'],
+  ] as const) {
+    const tags = linkPreview(senders);
+    expect(hostedSite(senders)).toBe(site);
+    expect(tag(tags, 'og:site_name')).toBe('Gource Online');
+    expect(tag(tags, 'og:image')).toBe(`${site}/og.jpg`);
+    expect(tag(tags, 'og:image:type')).toBe('image/jpeg');
+    expect([tag(tags, 'og:image:width'), tag(tags, 'og:image:height')]).toEqual(['1200', '630']);
+    expect(tag(tags, 'og:image:alt')).toBe(SHARE_IMAGE.alt);
+    expect(tag(tags, 'twitter:card')).toBe('summary_large_image');
+    expect(tag(tags, 'twitter:image:alt')).toBe(SHARE_IMAGE.alt);
+    // One address for every recording: the site is the page to find.
+    expect(tag(tags, 'robots')).toBe('noindex');
+    expect(tag(tags, 'og:title')).toBe('Watch a project\'s history grow');
+  }
+  // The link shared is the address: no tag says another, and no tag appears twice.
+  for (const senders of [[], ['https://gource.online']]) {
+    const keys = linkPreview(senders).map((t) => ('property' in t ? t.property : t.name));
+    expect(keys).not.toContain('og:url');
+    expect(new Set(keys).size).toBe(keys.length);
+  }
 });
 
 test('the npx command is pinned to the build\'s version, else the beta dist-tag', () => {

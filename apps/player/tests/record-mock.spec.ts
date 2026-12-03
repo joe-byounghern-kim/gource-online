@@ -8,7 +8,7 @@
 import { readFileSync } from 'node:fs';
 import { createServer, type ServerResponse } from 'node:http';
 
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 
 import { HELD_LOG_PORT } from '../playwright.config';
 import type { RecordTestConfig } from '../src/record/hooks';
@@ -41,6 +41,34 @@ async function openDialog(page: Page, opts: { size?: string; fps?: string; max?:
 }
 
 const state = (page: Page) => page.evaluate(() => window.__record?.state());
+
+// The theme's colours (src/styles/theme.css) as computed styles return them.
+const GREEN = 'rgb(98, 210, 111)';
+const ORANGE = 'rgb(242, 163, 58)';
+const RED = 'rgb(239, 91, 91)';
+/** The tinted discs behind the ending marks (record.css). */
+const DISC = { check: 'rgba(98, 210, 111, 0.16)', alert: 'rgba(239, 91, 91, 0.16)', record: 'rgba(0, 0, 0, 0)' } as const;
+
+/** The header's state mark as people see it: one glyph, drawn in this colour on its disc. */
+async function expectMark(dialog: Locator, glyph: keyof typeof DISC, colour: string): Promise<void> {
+  const mark = dialog.locator('.rec-head .rec-state');
+  await expect(mark).toBeVisible();
+  await expect(mark.locator('svg')).toHaveCount(1);
+  await expect(mark.locator(`svg.icon-${glyph}`)).toBeVisible();
+  await expect(mark.locator('svg')).toHaveCSS('color', colour);
+  await expect(mark.locator('svg')).toHaveCSS('stroke', colour);
+  await expect(mark).toHaveCSS('background-color', DISC[glyph]);
+}
+
+/** A caution in the body: the video holds less than was asked for. Orange alert, never the header's red. */
+async function expectCaution(dialog: Locator, text: string): Promise<void> {
+  const caution = dialog.locator('.rec-body .rec-caution');
+  await expect(caution).toHaveCount(1);
+  await expect(caution).toContainText(text);
+  await expect(caution.locator('svg.icon-alert')).toBeVisible();
+  await expect(caution.locator('svg.icon-alert')).toHaveCSS('stroke', ORANGE);
+  await expect(caution).toHaveCSS('color', ORANGE);
+}
 
 async function downloadedJson(page: Page, click: () => Promise<void>): Promise<Record<string, any>> {
   const download = page.waitForEvent('download');
@@ -168,6 +196,8 @@ test('T-24, REC-20, REC-21: progress, live region, pause of the live view, cance
   await expect(dialog.getByRole('progressbar')).toBeVisible();
   await expect.poll(() => state(page)).toBe('running');
   await expect(dialog.locator('.rec-live')).toContainText(/Recording/);
+  // Red is the record mark while a recording runs.
+  await expectMark(dialog, 'record', RED);
 
   // REC-20: banner, live view paused, seek and play locked, beforeunload asks.
   await expect(page.locator('.record-banner')).toBeVisible();
@@ -205,7 +235,10 @@ test('T-24, REC-20, REC-21: progress, live region, pause of the live view, cance
   await dialog.getByRole('button', { name: 'Cancel' }).click();
   await dialog.getByRole('button', { name: 'Stop and save' }).click();
   await expect.poll(() => state(page)).toBe('done');
-  await expect(dialog).toContainText('Stopped early');
+  // Stopped early is still saved (a green check), with an orange caution below: less than was asked for.
+  await expect(dialog.getByRole('heading', { name: 'Video saved' })).toBeVisible();
+  await expectMark(dialog, 'check', GREEN);
+  await expectCaution(dialog, 'Stopped early');
   await expect(dialog).toContainText('Nothing was uploaded');
   const out = await page.evaluate(() => ({ size: window.__record!.output()?.size ?? 0, frames: window.__record!.frames() }));
   expect(out.size).toBeGreaterThan(0);
@@ -227,6 +260,11 @@ test('REC-22: Discard leaves nothing', async ({ page }) => {
   await dialog.getByRole('button', { name: 'Discard' }).click();
   await expect.poll(() => state(page)).toBe('cancelled');
   await expect(dialog).toContainText('Nothing was saved');
+  // Nothing was kept, so there is no mark: in particular no second X beside the Close button's.
+  await expect(dialog.getByRole('heading', { name: 'Recording discarded' })).toBeVisible();
+  await expect(dialog.locator('.rec-head .rec-state')).toBeHidden();
+  await expect(dialog.locator('.rec-head svg')).toHaveCount(1);
+  await expect(dialog.locator('.rec-head .rec-close svg.icon-close')).toBeVisible();
   expect(await page.evaluate(() => window.__record!.output())).toBeNull();
 });
 
@@ -237,7 +275,15 @@ test('a complete run ends by itself; the finished screen offers the recipe and n
   await dialog.locator('.rec-start').click();
   await expect.poll(() => state(page), { timeout: 15_000 }).toBe('done');
   expect(await page.evaluate(() => window.__record!.frames())).toBe(120);
-  await expect(dialog).toContainText('maximum length');
+  await expect(dialog).toContainText('It ends at the maximum length you set.');
+  // Finished reads as success, not as the red record mark: a green check beside "Video saved".
+  await expect(dialog.getByRole('heading', { name: 'Video saved' })).toBeVisible();
+  await expectMark(dialog, 'check', GREEN);
+  // What the person needs first is shown; the encoding is folded. Sizes read 1280x720, as on the confirm screen.
+  await expect(dialog.locator('.rec-saved-facts')).toHaveText(/^0:04 · 1280x720 · 30 fps · /);
+  await expect(dialog.locator('.rec-details')).not.toHaveAttribute('open', '');
+  // Ending at the length the person set is expected: a note, never a caution.
+  await expect(dialog.locator('.rec-caution')).toHaveCount(0);
 
   const recipe = await downloadedJson(page, () => dialog.getByRole('button', { name: 'Download recipe (.json)' }).click());
   expect(recipe['v']).toBe(1);
@@ -271,6 +317,9 @@ test('T-28: an encoder error offers Stop and save, which keeps the frames so far
   await expect(dialog.locator('.rec-error-box')).toHaveAttribute('data-code', 'record_encoder_failed');
   await expect(dialog.locator('.rec-error-box')).toContainText('EncodingError');
   expect(await state(page)).toBe('failed');
+  // A failure is an error: the header's alert is the error box's red, not a caution's orange.
+  await expect(dialog.getByRole('heading', { name: 'Recording stopped' })).toBeVisible();
+  await expectMark(dialog, 'alert', RED);
   expect(await page.evaluate(() => window.__record!.error()?.code)).toBe('record_encoder_failed');
   const partial = await page.evaluate(() => ({ timing: window.__record!.timing(), frames: window.__record!.frames() }));
   expect(partial.frames).toBeGreaterThan(0);
@@ -287,6 +336,7 @@ test('T-28: a reordering encoder gives record_mux_reorder', async ({ page }) => 
   await dialog.locator('.rec-start').click();
   await expect(dialog.locator('.rec-error-box')).toHaveAttribute('data-code', 'record_mux_reorder');
   expect(await state(page)).toBe('failed');
+  await expectMark(dialog, 'alert', RED);
   await dialog.getByRole('button', { name: 'Discard' }).click();
   await expect.poll(() => state(page)).toBe('cancelled');
 });
@@ -322,6 +372,7 @@ test('T-28: a full disk (QuotaExceededError) gives record_disk_full and an attem
   await expect(dialog.locator('.rec-error-box')).toContainText('The disk is full');
   await expect(dialog.locator('.rec-error-box')).toContainText('What was written so far was kept');
   expect(await state(page)).toBe('failed');
+  await expectMark(dialog, 'alert', RED);
   const log = await page.evaluate(() => (window as unknown as { __sinkLog: string[] }).__sinkLog);
   expect(log).toContain('close');
   // The live view is released.
@@ -334,7 +385,8 @@ test('T-28: the in-memory cap stops and saves with a notice', async ({ page }) =
   const dialog = await openDialog(page, { max: '60' });
   await dialog.locator('.rec-start').click();
   await expect.poll(() => state(page)).toBe('done');
-  await expect(dialog).toContainText('in-memory limit');
+  await expectMark(dialog, 'check', GREEN);
+  await expectCaution(dialog, 'in-memory limit');
   const size = await page.evaluate(() => window.__record!.output()!.size);
   expect(size).toBeGreaterThanOrEqual(20_000);
   expect(size).toBeLessThan(2 << 20);

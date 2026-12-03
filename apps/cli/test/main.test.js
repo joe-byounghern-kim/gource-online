@@ -2,14 +2,16 @@
 // @ts-check
 
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
-import { mkdirSync, readFileSync } from 'node:fs';
+import { execFile, spawn } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { SOURCE } from '../src/args.js';
-import { main, privacyNotice, summary, version } from '../src/main.js';
+import { SOURCE, USAGE } from '../src/args.js';
+import { GitError } from '../src/git.js';
+import { HOSTED, main, privacyNotice, stopSignal, summary, version } from '../src/main.js';
 import { fakeDist, git, makeRepo, tempDir } from './helpers.js';
 
 const BIN = fileURLToPath(new URL('../bin/gource-online.js', import.meta.url));
@@ -37,7 +39,38 @@ function collector(isTTY = false) {
   return sink;
 }
 
+/** Ctrl+C that never comes: main() listens from its start, and a test must not leave listeners on its own process. */
+const never = () => /** @type {Promise<any>} */ (new Promise(() => {}));
+
 const ANSI = /\x1b\[/;
+
+/**
+ * What a terminal shows after `text`: colours dropped, carriage returns and
+ * erased lines applied.
+ * @param {string} text
+ * @returns {string[]} its lines
+ */
+function screen(text) {
+  const lines = [''];
+  let col = 0;
+  const plain = text.replace(/\x1b\[[0-9;]*m/g, '');
+  for (let i = 0; i < plain.length; i++) {
+    const row = lines.length - 1;
+    if (plain.startsWith('\x1b[2K', i)) {
+      lines[row] = '';
+      i += 3;
+    } else if (plain[i] === '\r') {
+      col = 0;
+    } else if (plain[i] === '\n') {
+      lines.push('');
+      col = 0;
+    } else {
+      lines[row] = lines[row].slice(0, col).padEnd(col) + plain[i] + lines[row].slice(col + 1);
+      col++;
+    }
+  }
+  return lines;
+}
 
 test('--version and --help', async () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
@@ -99,11 +132,24 @@ test('--output writes the history next to where it ran', async () => {
  * Starts main() on a repository with a stand-in web app and returns what it
  * printed once the server is up, plus a function that stops it.
  * @param {string[]} argv
- * @param {NodeJS.ProcessEnv} env
+ * @param {NodeJS.ProcessEnv} [env]
+ * @param {boolean} [isTTY]
+ * @param {NodeJS.Platform} [platform]
  */
-async function serve(argv, env = {}, isTTY = false) {
+async function serve(argv, env = {}, isTTY = false, platform = /** @type {NodeJS.Platform} */ ('linux')) {
   const repo = makeRepo('served');
+  let ready = () => {};
+  const up = new Promise((done) => {
+    ready = () => done(undefined);
+  });
+  // It is up once the last line of its printout is written.
   const out = collector(isTTY);
+  const write = out.write;
+  out.write = (text) => {
+    const all = write(text);
+    if (text.includes(HOSTED)) ready();
+    return all;
+  };
   /** @type {string[]} */
   const opened = [];
   /** @type {() => void} */
@@ -111,24 +157,18 @@ async function serve(argv, env = {}, isTTY = false) {
   const stopped = new Promise((done) => {
     stop = () => done(undefined);
   });
-  let ready = () => {};
-  const up = new Promise((done) => {
-    ready = () => done(undefined);
-  });
   const status = main(argv, {
     cwd: repo,
     env,
     out,
     err: out,
+    platform,
     dist: fakeDist(),
     open: async (url) => {
       opened.push(url);
       return true;
     },
-    stopped: () => {
-      ready();
-      return /** @type {Promise<void>} */ (stopped);
-    },
+    stopped: () => /** @type {Promise<any>} */ (stopped),
   });
   await Promise.race([up, status]);
   return { repo, out, opened, stop, status };
@@ -184,26 +224,166 @@ test('the privacy notice comes before the history is read', async () => {
   assert.ok(out.text.indexOf('Reading the history of') < out.text.indexOf('2 commits'));
 });
 
-test('in a terminal it adds a little emphasis, never on the link, and none for NO_COLOR or FORCE_COLOR=0', async () => {
-  const tty = await serve(['--no-open'], {}, true);
-  tty.stop();
-  await tty.status;
-  assert.match(tty.out.text, /^\x1b\[1mgource-online /);
-  assert.match(tty.out.text, /\n\x1b\[1mGource is running at:\x1b\[22m\n\n {2}http:\/\/127\.0\.0\.1:\d+\/#src=[^\s\x1b]+\n/);
-  // The count is redrawn in place, and the final line leaves no remnant of a longer one.
-  assert.match(tty.out.text, /\r {2}2 commits, \d+ B, /);
+test('in a terminal each step shows its state as a mark, and the link stays unstyled', async () => {
+  const { repo, out, stop, status } = await serve(['--no-open'], {}, true);
+  const root = git(repo, ['rev-parse', '--show-toplevel']).trim();
+  const url = /http:\/\/127\.0\.0\.1:\d+\/#src=\S+/.exec(out.text)?.[0];
+  const bytes = Number(/2 commits, (\d+) B/.exec(out.text)?.[1]);
+  const running = [
+    '',
+    `  ◆ Gource Online ${version()}`,
+    '',
+    '  Your history stays on this computer.',
+    '  • Reads names, emails, dates, subjects and file paths, never file contents.',
+    '  • Shows them in your browser from 127.0.0.1. Nothing is uploaded.',
+    `  • Inspect the code: ${SOURCE}`,
+    '',
+    `  ✓ Read the history of ${root}`,
+    `    ${summary({ commits: 2, bytes, earliest: 1700000000, latest: 1700000100 })}`,
+    '',
+    '  ● Gource is running at:',
+    '',
+    `  ${url}`,
+    '',
+    '  Open the link in your browser. Press Ctrl+C to stop.',
+    '',
+    '  Public repositories and sign-in features: https://gource.online',
+  ];
+  // The spinner's line is erased once the history is read: nothing of it stays on the screen.
+  assert.match(out.text, /\r\x1b\[2K {2}\x1b\[36m⠋\x1b\[39m Reading the history…/);
+  assert.deepEqual(screen(out.text), [...running, '']);
+  for (const line of running) {
+    if (!line.includes('#src=') && !line.includes('Read the history of')) assert.ok(line.length <= 80, line);
+  }
+  // Colour says what each mark means; the link has none.
+  assert.ok(out.text.includes('\x1b[32m✓\x1b[39m Read the history of'), out.text);
+  assert.ok(out.text.includes('\x1b[32m●\x1b[39m \x1b[1mGource is running at:\x1b[22m'), out.text);
+  assert.match(out.text, /\n\n {2}http:\/\/127\.0\.0\.1:\d+\/#src=[^\s\x1b]+\n\n/);
+  stop();
+  assert.equal(await status, 0);
+  // Ctrl+C: over the ^C the terminal echoed, it says that it stopped.
+  assert.deepEqual(screen(out.text), [...running, '', '  ○ Stopped.', '']);
+});
+
+test('in a terminal it says when it opens the browser, and how to reach it over SSH', async () => {
+  const opened = await serve([], {}, true);
+  opened.stop();
+  await opened.status;
+  assert.ok(screen(opened.out.text).includes('  Opening it in your browser. Press Ctrl+C to stop.'), opened.out.text);
+  const ssh = await serve([], { SSH_TTY: '/dev/pts/1' }, true);
+  ssh.stop();
+  await ssh.status;
+  const lines = screen(ssh.out.text);
+  const at = lines.indexOf('  ! This looks like an SSH session, so the link works on this machine only.');
+  assert.ok(at > 0, ssh.out.text);
+  assert.ok(ssh.out.text.includes('\x1b[33m!\x1b[39m This looks like an SSH session'));
+  const port = /127\.0\.0\.1:(\d+)/.exec(ssh.out.text)?.[1];
+  assert.deepEqual(lines.slice(at + 1, at + 7), [
+    '    To open it on your computer, forward the port from there:',
+    '',
+    `    ssh -L ${port}:127.0.0.1:${port} <this host>`,
+    '',
+    '    Or stop this and save the history to a file with --output history.gitlog.',
+    '    Press Ctrl+C to stop.',
+  ]);
+  for (const line of lines) if (!line.includes('#src=') && !line.includes('Read the history of')) assert.ok(line.length <= 80, line);
+});
+
+test('without colour or Unicode a terminal gets the plain text, and piped output never changes', async () => {
+  // NO_COLOR, FORCE_COLOR=0 and TERM=dumb: plain text, with no escape codes at all.
   for (const env of [{ NO_COLOR: '1' }, { FORCE_COLOR: '0' }, { TERM: 'dumb' }]) {
     const plain = await serve(['--no-open'], env, true);
     plain.stop();
     await plain.status;
     assert.doesNotMatch(plain.out.text, ANSI, JSON.stringify(env));
+    assert.match(plain.out.text, /^gource-online /, JSON.stringify(env));
+    assert.doesNotMatch(plain.out.text, /[^\x00-\x7f]/, JSON.stringify(env));
   }
+  // A console that cannot draw the marks (the Linux console, the classic Windows one): the plain text with a
+  // little emphasis, the count redrawn in place and never the link styled.
+  for (const [env, platform] of /** @type {const} */ ([
+    [{ TERM: 'linux' }, 'linux'],
+    [{}, 'win32'],
+  ])) {
+    const classic = await serve(['--no-open'], env, true, platform);
+    classic.stop();
+    await classic.status;
+    assert.match(classic.out.text, /^\x1b\[1mgource-online /);
+    assert.match(classic.out.text, /\n\x1b\[1mGource is running at:\x1b\[22m\n\n {2}http:\/\/127\.0\.0\.1:\d+\/#src=[^\s\x1b]+\n/);
+    assert.match(classic.out.text, /\r {2}2 commits, \d+ B, /);
+    assert.doesNotMatch(classic.out.text, /[^\x00-\x7f]/);
+    assert.doesNotMatch(classic.out.text, /Stopped/);
+  }
+  // Windows Terminal draws the marks.
+  const modern = await serve(['--no-open'], { WT_SESSION: '1' }, true, 'win32');
+  modern.stop();
+  await modern.status;
+  assert.ok(screen(modern.out.text).includes('  ● Gource is running at:'));
   // Piped, FORCE_COLOR (set by CI services and test runners) adds nothing: scripts read the link.
   const piped = await serve(['--no-open'], { FORCE_COLOR: '1' });
   piped.stop();
   await piped.status;
   assert.doesNotMatch(piped.out.text, ANSI);
   assert.doesNotMatch(piped.out.text, /\r/);
+  assert.doesNotMatch(piped.out.text, /[^\x00-\x7f]/);
+});
+
+test('in a terminal an error is a red cross, what happened, then what to do', async () => {
+  const first = await serve([]);
+  const port = /127\.0\.0\.1:(\d+)/.exec(first.out.text)?.[1];
+  const second = await serve(['--port', String(port)], {}, true);
+  first.stop();
+  assert.equal(await second.status, 1);
+  assert.ok(
+    second.out.text.endsWith(
+      `  \x1b[31m✗\x1b[39m \x1b[1mport ${port} is already in use.\x1b[22m\n` +
+        '    Choose another with --port <n>, or leave out --port to use any free port.\n',
+    ),
+    second.out.text,
+  );
+  await first.status;
+
+  // Before anything is read: only the error, and no spinner left behind.
+  const out = collector(true);
+  const outside = await main([], { cwd: tempDir(), env: {}, out, err: out, platform: 'linux', stopped: never });
+  assert.equal(outside, 1);
+  assert.match(out.text, /^ {2}\x1b\[31m✗\x1b\[39m \x1b\[1m\S+ is not inside a git repository\.\x1b\[22m\n {4}Run it from your project's folder/);
+
+  // A repository without commits: the spinner's line is erased before the error.
+  const dir = join(tempDir(), 'empty');
+  mkdirSync(dir);
+  git(dir, ['init', '-q', '-b', 'main']);
+  const empty = collector(true);
+  assert.equal(await main([], { cwd: dir, env: {}, out: empty, err: empty, platform: 'linux', stopped: never }), 1);
+  const lines = screen(empty.text);
+  assert.deepEqual(lines.slice(-4), ['', '  ✗ This repository has no commits yet.', '    Make a first commit, then run this again.', '']);
+  assert.ok(!lines.some((line) => line.includes('Reading the history')), empty.text);
+});
+
+test('--output in a terminal ends on what was saved', async () => {
+  const repo = makeRepo();
+  const out = collector(true);
+  assert.equal(await main(['--output', 'history.gitlog'], { cwd: repo, env: {}, out, err: out, platform: 'linux', stopped: never }), 0);
+  const lines = screen(out.text);
+  assert.deepEqual(lines.slice(-4), ['', `  ✓ Saved the history to ${join(repo, 'history.gitlog')}`, '    Open this file in the Gource player to watch it later.', '']);
+  assert.ok(lines.includes('  • Saves them to the file you named. Nothing is uploaded.'));
+});
+
+test('--help shows examples, with bold headings in a terminal only', async () => {
+  const piped = collector();
+  assert.equal(await main(['--help'], { env: {}, out: piped, err: piped, platform: 'linux' }), 0);
+  assert.equal(piped.text, USAGE);
+  assert.match(USAGE, /\nExamples:\n {2}npx gource-online {2,}Play this repository's history\n/);
+  for (const line of USAGE.split('\n')) assert.ok(line.length <= 80, line);
+  const tty = collector(true);
+  assert.equal(await main(['--help'], { env: {}, out: tty, err: tty, platform: 'linux' }), 0);
+  assert.match(tty.text, /^\x1b\[1mUsage:\x1b\[22m npx gource-online \[options\]\n/);
+  assert.ok(tty.text.includes('\n\x1b[1mOptions:\x1b[22m\n') && tty.text.includes('\n\x1b[1mExamples:\x1b[22m\n'));
+  assert.equal(tty.text.replace(/\x1b\[[0-9;]*m/g, ''), USAGE);
+  // --version is the version alone, for scripts, in a terminal too.
+  const v = collector(true);
+  assert.equal(await main(['--version'], { env: {}, out: v, err: v, platform: 'linux' }), 0);
+  assert.equal(v.text, `${version()}\n`);
 });
 
 test('--no-open and SSH sessions only print the link', async () => {
@@ -238,4 +418,336 @@ test('the summary counts commits and spans the days they were made on', () => {
     summary({ commits: 4567, bytes: 3 * 1024 * 1024, earliest: day, latest: day + 2 * 86400 }),
     '4,567 commits, 3.0 MB, 2023-11-14 to 2023-11-16',
   );
+});
+
+test('a terminal whose locale is not UTF-8 gets the plain text, with no mark in it', async () => {
+  for (const env of [{ LANG: 'en_US.ISO-8859-1' }, { LC_ALL: 'C', LANG: 'en_US.UTF-8' }]) {
+    const latin = await serve(['--no-open'], env, true);
+    latin.stop();
+    assert.equal(await latin.status, 0);
+    assert.match(latin.out.text, /^\x1b\[1mgource-online /, JSON.stringify(env));
+    assert.doesNotMatch(latin.out.text, /[^\x00-\x7f]/, JSON.stringify(env));
+  }
+  const utf8 = await serve(['--no-open'], { LANG: 'ko_KR.UTF-8' }, true);
+  utf8.stop();
+  await utf8.status;
+  assert.ok(screen(utf8.out.text).includes('  ● Gource is running at:'));
+});
+
+/**
+ * Runs main() on a repository with a stand-in for git's read, which the test ends itself.
+ * @param {boolean} isTTY
+ * @param {NodeJS.ProcessEnv} [env]
+ */
+function reading(isTTY, env = {}) {
+  const repo = makeRepo('reading');
+  const out = collector(isTTY);
+  /** @type {{ progress: (commits: number, bytes: number) => void, stop: AbortSignal | undefined, resolve: (history: any) => void, reject: (err: unknown) => void }} */
+  const git = { progress: () => {}, stop: undefined, resolve: () => {}, reject: () => {} };
+  /** @type {() => void} */
+  let interrupt = () => {};
+  const stopped = /** @type {Promise<any>} */ (new Promise((done) => (interrupt = () => done('SIGINT'))));
+  /** @type {string[]} */
+  const endedBy = [];
+  let begun = () => {};
+  const began = new Promise((done) => (begun = () => done(undefined)));
+  const status = main(['--no-open'], {
+    cwd: repo, env, out, err: out, platform: 'linux', dist: fakeDist(), stopped: () => stopped, interrupted: (signal) => endedBy.push(signal),
+    read: (_root, progress, stop) => new Promise((resolve, reject) => {
+      Object.assign(git, { progress, stop, resolve, reject });
+      begun();
+    }),
+  });
+  return { repo, out, git, interrupt, began, status, endedBy };
+}
+
+test('Ctrl+C while the history is read: git is stopped, the spinner goes, and it says that it stopped', async () => {
+  const run = reading(true);
+  await run.began;
+  run.git.progress(681, 200_000);
+  run.out.write('^C');
+  run.interrupt();
+  // Stopped before its work was done: the status a shell gives a command that Ctrl+C ended.
+  assert.equal(await run.status, 130);
+  assert.equal(run.git.stop?.aborted, true);
+  const lines = screen(run.out.text);
+  // One empty line between the notice and the stop: the spinner's line is that line.
+  assert.deepEqual(lines.slice(-4), [`  • Inspect the code: ${SOURCE}`, '', '  ○ Stopped.', '']);
+  assert.ok(!lines.some((line) => /Reading the history|\^C|commits/.test(line)), run.out.text);
+  // And it ends by the signal, as if nobody had listened: a shell script stops there too.
+  assert.deepEqual(run.endedBy, ['SIGINT']);
+  // Nothing more is drawn: the spinner's timer is gone, and git's late end is not an error to report.
+  const written = run.out.text;
+  run.git.reject(new GitError('stopped', 'git was stopped before it had read the history.'));
+  await new Promise((done) => setTimeout(done, 200));
+  assert.equal(run.out.text, written);
+});
+
+test('git ended by the signal itself is a stop too, not a failure; piped, nothing is added', async () => {
+  // In a terminal Ctrl+C reaches git as well, and its end may be seen first.
+  const tty = reading(true);
+  await tty.began;
+  tty.git.reject(new GitError('stopped', 'git was stopped before it had read the history.'));
+  assert.equal(await tty.status, 130);
+  assert.deepEqual(screen(tty.out.text).slice(-4), [`  • Inspect the code: ${SOURCE}`, '', '  ○ Stopped.', '']);
+  assert.deepEqual(tty.endedBy, ['SIGINT']);
+  assert.doesNotMatch(tty.out.text, /✗|git was stopped/);
+
+  // Git alone was sent SIGTERM (nobody pressed a key): it ends by that signal, not by Ctrl+C's.
+  const alone = reading(true);
+  await alone.began;
+  const term = new GitError('stopped', 'git was stopped before it had read the history.');
+  term.signal = 'SIGTERM';
+  alone.git.reject(term);
+  assert.equal(await alone.status, 130);
+  assert.deepEqual(alone.endedBy, ['SIGTERM']);
+
+  const piped = reading(false);
+  await piped.began;
+  const before = piped.out.text;
+  piped.interrupt();
+  assert.equal(await piped.status, 130);
+  assert.equal(piped.out.text, before);
+  assert.deepEqual(piped.endedBy, ['SIGINT']);
+  assert.ok(before.endsWith('\nReading the history of ' + git(piped.repo, ['rev-parse', '--show-toplevel']).trim() + '\n'), before);
+});
+
+test('whatever ends the read, the spinner is erased and stops drawing', async () => {
+  for (const [end, status] of /** @type {const} */ ([
+    ['done', 0],
+    ['failed', 1],
+    ['broke', null],
+  ])) {
+    const run = reading(true);
+    try {
+      await run.began;
+      run.git.progress(3, 4096);
+      // More than one frame, so the counts are drawn and a timer that stayed would be seen.
+      await new Promise((done) => setTimeout(done, 300));
+      assert.ok(run.out.text.includes('Reading the history… \x1b[2m3 commits, 4.0 KB\x1b[22m'), `${end}: ${run.out.text}`);
+      assert.ok(run.out.text.includes('⠙'), `${end}: the spinner turns`);
+      if (end === 'done') run.git.resolve({ chunks: [Buffer.from('user:a\n1\n')], bytes: 9, commits: 3, earliest: 1700000000, latest: 1700000000 });
+      else if (end === 'failed') run.git.reject(new GitError('git_failed', 'git log failed (exit status 1).\nRun "git log" in the repository to see what git says.'));
+      else run.git.reject(new TypeError('not git\'s kind of failure'));
+      if (status === null) await assert.rejects(run.status, TypeError);
+      else if (status === 1) {
+        assert.equal(await run.status, 1);
+        assert.deepEqual(run.endedBy, []);
+      } else await new Promise((done) => setTimeout(done, 100)); // it serves until stopped
+      const lines = screen(run.out.text);
+      assert.ok(!lines.some((line) => line.includes('Reading the history…')), `${end}: ${run.out.text}`);
+      const written = run.out.text;
+      await new Promise((done) => setTimeout(done, 200));
+      assert.equal(run.out.text, written, `${end}: something was drawn after the read ended`);
+    } finally {
+      // Whatever was found, the server it may have started is stopped.
+      run.interrupt();
+    }
+    if (end === 'done') assert.equal(await run.status, 0);
+  }
+});
+
+test('the plain form in a terminal ends its count line before an error or a stop', async () => {
+  for (const end of /** @type {const} */ (['failed', 'stopped'])) {
+    const run = reading(true, { NO_COLOR: '1' });
+    await run.began;
+    run.git.progress(3, 4096);
+    assert.ok(run.out.text.endsWith('\r  3 commits, 4.0 KB'), run.out.text);
+    if (end === 'failed') run.git.reject(new GitError('git_failed', 'git log failed (exit status 1).\nRun "git log" in the repository to see what git says.'));
+    else run.interrupt();
+    assert.equal(await run.status, end === 'failed' ? 1 : 130);
+    assert.ok(
+      run.out.text.endsWith(end === 'failed' ? '\r  3 commits, 4.0 KB\ngource-online: git log failed (exit status 1).\nRun "git log" in the repository to see what git says.\n' : '\r  3 commits, 4.0 KB\n'),
+      run.out.text,
+    );
+  }
+  // Nothing was drawn in place: no stray empty line.
+  const run = reading(true, { NO_COLOR: '1' });
+  await run.began;
+  run.interrupt();
+  await run.status;
+  assert.ok(run.out.text.endsWith('reading\n'), run.out.text);
+});
+
+test('the spinner fits the terminal: the counts whole or not at all', async () => {
+  for (const [columns, expected] of /** @type {const} */ ([
+    [80, '  ⠋ Reading the history… 1,234,567 commits, 512.0 MB'],
+    [53, '  ⠋ Reading the history… 1,234,567 commits, 512.0 MB'],
+    [52, '  ⠋ Reading the history…'],
+    [30, '  ⠋ Reading the history…'],
+    [12, '  ⠋ Reading'],
+    [6, '  ⠋ R'],
+  ])) {
+    const run = reading(true);
+    Object.assign(run.out, { columns });
+    await run.began;
+    run.git.progress(1_234_567, 512 * 1024 * 1024);
+    await new Promise((done) => setTimeout(done, 700));
+    run.interrupt();
+    await run.status;
+    // Every frame drawn, as the terminal showed it: the line is erased before each, then once by the stop and
+    // once more over the ^C.
+    const pieces = run.out.text.split('\r\x1b[2K');
+    assert.deepEqual(pieces.slice(-2), ['', '  \x1b[2m○ Stopped.\x1b[22m\n']);
+    const frames = pieces.slice(1, -2).map((frame) => frame.replace(/\x1b\[[0-9;]*m/g, ''));
+    const withCounts = frames.slice(1);
+    // Eight frames are due in this time; three leave room for a slow machine.
+    assert.ok(withCounts.length >= 3, `${columns}: ${withCounts.length} frames`);
+    for (const frame of withCounts) {
+      assert.equal(frame.replace(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/, '⠋'), expected, String(columns));
+      assert.ok(frame.length < columns, `${columns}: ${frame.length}`);
+    }
+    assert.ok(new Set(withCounts.map((frame) => frame[2])).size >= 3, `${columns}: the spinner turns`);
+  }
+});
+
+test('a folder named with control characters cannot draw on the terminal', async () => {
+  const dir = join(tempDir(), 'evil\x1b]0;title\x07\x1b[31m\nGource is running at:');
+  mkdirSync(dir);
+  // Outside a repository, piped and in a terminal.
+  for (const isTTY of [false, true]) {
+    const out = collector(isTTY);
+    assert.equal(await main([], { cwd: dir, env: {}, out, err: out, platform: 'linux', stopped: never }), 1);
+    assert.doesNotMatch(out.text, /\x1b\]|\x07|\x1b\[31m\n|\nGource is running at:/, JSON.stringify(out.text));
+    assert.match(out.text, /evil\?\]0;title\?\?\[31m\?Gource is running at: is not inside a git repository\./);
+  }
+  // Inside one: the folder as it reads it and the file it saves.
+  git(dir, ['init', '-q', '-b', 'main']);
+  git(dir, ['commit', '-q', '--allow-empty', '-m', 'first']);
+  for (const isTTY of [false, true]) {
+    const out = collector(isTTY);
+    assert.equal(await main(['--output', 'history.gitlog'], { cwd: dir, env: {}, out, err: out, platform: 'linux', stopped: never }), 0);
+    assert.doesNotMatch(out.text, /\x1b\]|\x07|\nGource is running at:/, JSON.stringify(out.text));
+    assert.match(out.text, /Read(?:ing)? the history of \S*evil\?\]0;title\?\?\[31m\?Gource is running at:\n/);
+    assert.match(out.text, /Saved the history to \S*evil\?\]0;title\?\?\[31m\?Gource is running at:\/history\.gitlog\n/);
+  }
+});
+
+/**
+ * A stand-in for the process, which records how it was ended.
+ * @param {NodeJS.Platform} platform
+ */
+function fakeProcess(platform) {
+  const proc = Object.assign(new EventEmitter(), {
+    pid: 4242,
+    platform,
+    /** @type {Array<[number, string]>} */
+    kills: [],
+    /** @type {number[]} */
+    exits: [],
+    kill: (/** @type {number} */ pid, /** @type {string} */ signal) => proc.kills.push([pid, signal]),
+    exit: (/** @type {number} */ status) => proc.exits.push(status),
+  });
+  return proc;
+}
+
+test('the first signal stops it, a repeat that follows at once is ignored, and a later one ends it by that signal', async () => {
+  for (const [first, later] of /** @type {const} */ ([['SIGINT', 'SIGINT'], ['SIGTERM', 'SIGINT'], ['SIGINT', 'SIGTERM']])) {
+    const proc = fakeProcess('linux');
+    let time = 1000;
+    /** @type {string | null} */
+    let heard = null;
+    void stopSignal(proc, () => time).then((signal) => (heard = signal));
+    await Promise.resolve();
+    assert.equal(heard, null);
+    proc.emit(first);
+    await Promise.resolve();
+    assert.equal(heard, first);
+    // npm passes the signal on a second time (npx): with no listener left it would end the process at once.
+    assert.equal(proc.listenerCount('SIGINT'), 1);
+    assert.equal(proc.listenerCount('SIGTERM'), 1);
+    time += 20;
+    proc.emit('SIGINT');
+    time += 400;
+    proc.emit('SIGTERM');
+    assert.deepEqual(proc.kills, []);
+    // A person asking again: nobody listens any more, and the process ends by that signal.
+    time += 200;
+    proc.emit(later);
+    assert.deepEqual(proc.kills, [[4242, later]]);
+    assert.equal(proc.listenerCount('SIGINT'), 0);
+    assert.equal(proc.listenerCount('SIGTERM'), 0);
+    assert.deepEqual(proc.exits, []);
+  }
+  // Windows sends no such signal: the status says it.
+  const windows = fakeProcess('win32');
+  let time = 0;
+  void stopSignal(windows, () => time);
+  windows.emit('SIGINT');
+  time += 1000;
+  windows.emit('SIGINT');
+  assert.deepEqual(windows.kills, []);
+  assert.deepEqual(windows.exits, [130]);
+});
+
+test('end() stops listening and ends the process by the signal it is given', () => {
+  const proc = fakeProcess('darwin');
+  const listening = stopSignal(proc);
+  listening.end('SIGTERM');
+  assert.deepEqual(proc.kills, [[4242, 'SIGTERM']]);
+  assert.equal(proc.listenerCount('SIGINT') + proc.listenerCount('SIGTERM'), 0);
+  const windows = fakeProcess('win32');
+  stopSignal(windows).end('SIGINT');
+  assert.deepEqual([windows.kills, windows.exits], [[], []]);
+  assert.equal(windows.listenerCount('SIGINT') + windows.listenerCount('SIGTERM'), 0);
+});
+
+test('stopped twice in a row, as npx does it, the command still ends by itself with status 0', { skip: process.platform === 'win32' }, async () => {
+  const repo = makeRepo('signalled');
+  const script = `
+    import { main } from ${JSON.stringify(pathToFileURL(fileURLToPath(new URL('../src/main.js', import.meta.url))).href)};
+    process.exitCode = await main(['--no-open'], { dist: ${JSON.stringify(fakeDist())} });
+  `;
+  const child = spawn(process.execPath, ['--input-type=module', '-e', script], { cwd: repo, stdio: ['ignore', 'pipe', 'pipe'] });
+  let stdout = '';
+  child.stdout.setEncoding('utf8');
+  const up = new Promise((done) => child.stdout.on('data', (text) => {
+    stdout += text;
+    if (stdout.includes(HOSTED)) done(undefined);
+  }));
+  const exit = new Promise((done) => child.on('exit', (code, signal) => done({ code, signal })));
+  await up;
+  child.kill('SIGINT');
+  child.kill('SIGINT');
+  assert.deepEqual(await exit, { code: 0, signal: null });
+  assert.ok(stdout.endsWith(`${HOSTED}\n`), stdout);
+});
+
+/**
+ * A folder holding a stand-in for git: it answers where the repository is, and for the log prints one commit and
+ * then waits (`exec`, so the process git's pid names is the one that waits).
+ * @param {string} then  shell code after the commit is printed
+ */
+function fakeGit(then) {
+  const bin = tempDir();
+  writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase "$*" in\n  *rev-parse*) pwd ;;\n  *) printf 'user:Jane Doe\\n1700000000\\nm1:\\n\\n'; ${then} ;;\nesac\n`);
+  chmodSync(join(bin, 'git'), 0o755);
+  return bin;
+}
+
+test('Ctrl+C while git reads ends the command by SIGINT, so a shell script stops there too', { skip: process.platform === 'win32' }, async () => {
+  const repo = tempDir();
+  const script = `
+    import { main } from ${JSON.stringify(pathToFileURL(fileURLToPath(new URL('../src/main.js', import.meta.url))).href)};
+    process.exitCode = await main(['--no-open'], { dist: ${JSON.stringify(fakeDist())} });
+  `;
+  const env = { ...process.env, PATH: `${fakeGit('exec sleep 30')}:${process.env.PATH}` };
+  const child = spawn(process.execPath, ['--input-type=module', '-e', script], { cwd: repo, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.setEncoding('utf8');
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data', (text) => (stderr += text));
+  const reading = new Promise((done) => child.stdout.on('data', (text) => {
+    stdout += text;
+    if (stdout.includes('Reading the history of')) done(undefined);
+  }));
+  const exit = new Promise((done) => child.on('exit', (code, signal) => done({ code, signal })));
+  await reading;
+  const started = Date.now();
+  child.kill('SIGINT');
+  assert.deepEqual(await exit, { code: null, signal: 'SIGINT' });
+  // git was stopped with it, not waited for.
+  assert.ok(Date.now() - started < 5000);
+  assert.equal(stderr, '');
 });
