@@ -18,6 +18,8 @@ works with any repository, private or public.
 - **A log file:** drop a Gource custom log or `git log` output on the player, or link one with
   `#src=<url>` (`apps/player`).
 - **Your own page:** the `<gource-viewer>` element (`packages/viewer`).
+- **Your coding agent:** `npx skills add joe-byounghern-kim/gource-online` installs a skill that
+  answers "show this repository in Gource Online" by these same routes (`skills/gource-online`).
 
 ## A port of Gource
 
