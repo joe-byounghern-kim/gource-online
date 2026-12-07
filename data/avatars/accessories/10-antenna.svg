@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="96 -4 186 96" data-slot="head" data-colour="a0aab6">
+  <title>Antennae</title>
+  <path d="M150 84 Q140 50 124 22 M226 84 Q236 50 252 22" fill="none" stroke="#cfcfcf" stroke-width="6" stroke-linecap="round"/>
+  <circle cx="122" cy="18" r="13" fill="#f6f6f6"/>
+  <circle cx="254" cy="18" r="13" fill="#f6f6f6"/>
+  <circle cx="118" cy="14" r="4" fill="#ffffff"/>
+  <circle cx="250" cy="14" r="4" fill="#ffffff"/>
+  <path d="M120 90 Q188 64 256 90" fill="none" stroke="#e6e6e6" stroke-width="12" stroke-linecap="round"/>
+</svg>

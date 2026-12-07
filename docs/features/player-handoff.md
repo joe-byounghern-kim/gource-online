@@ -5,10 +5,10 @@ site, third-party pages and the CLI talk to the player only through this protoco
 
 ## Public log by URL
 
-The page opens the player at `playerUrl(player, { src, title?, options }, sources)`:
+The page opens the player at `playerUrl(player, { src, title?, avatars?, options }, sources)`:
 
 ```
-https://viewer.example/#src=<log URL>&title=<text>&o.<option>=<value>
+https://viewer.example/#src=<log URL>&title=<text>&avatars=<avatar data URL>&o.<option>=<value>
 ```
 
 - **Fragment:** everything is in the fragment, which browsers never send to a server. `playerUrl`
@@ -31,7 +31,10 @@ https://viewer.example/#src=<log URL>&title=<text>&o.<option>=<value>
     1024 characters. The player still validates each one with the engine.
   - The title is at most 200 characters, with no control or bidirectional-override characters.
     The player shows it as text only.
-  - Unknown or repeated keys are refused.
+  - Unknown or repeated keys are refused. A player refuses the whole link then, so a page adds a key only
+    for a player that reads it (`avatars` below).
+- **`avatars`:** optional, the URL of the log's supplemental avatar data (see "Supplemental avatar data", "By
+  link").
 
 ## Log bytes by postMessage
 
@@ -44,9 +47,10 @@ This path is for logs that must not appear in a URL, browser history or server l
 owner-only results. The sender opens the player in a new window, or embeds it in an iframe, and
 talks to that window only.
 
-1. Player → sender: `ready`, posted to `window.opener`, or else to `window.parent` when that is not
-   the player itself. It carries nothing, so its `targetOrigin` may be each allowed sender origin
-   in turn.
+1. Player → sender: `features` with `{ features }` (the words of `PLAYER_FEATURES`, see "Supplemental
+   avatar data" below), then `ready`, posted to `window.opener`, or else to `window.parent` when that is not
+   the player itself. They carry nothing private, so their `targetOrigin` may be each allowed sender origin
+   in turn. `features` always arrives before `ready`; a player older than it sends only `ready`.
 2. Sender → player:
    - `begin` with `{ id, bytes, chunk_bytes, chunks, title?, options }`.
    - `chunks` × `chunk` with `{ id, seq, data }`. `data` is an `ArrayBuffer`, transferred.
@@ -82,6 +86,110 @@ talks to that window only.
 `playerHandoffMessages` builds the sender's side. Each chunk's buffer is a fresh copy of exactly its
 bytes, never the input's whole underlying buffer: a view such as Node's pooled `Buffer` shares that
 buffer with other data. A `SharedArrayBuffer` input is refused.
+
+## Supplemental avatar data
+
+Some of what a log shows can come after the log itself: custom avatars
+([custom-avatars.md](custom-avatars.md)), which a sender may compute separately from the log. Waiting for them
+must never hold up a log that can already play, so they travel as a separate, optional message.
+
+- **Support.** A player that takes them says `features` with `features: ['avatars']` before `ready`. A sender
+  sends the messages below only to a player that did: an older player would refuse them as `invalid` during a
+  handoff. A sender that does not know `features` ignores it, as `parsePlayerMessage` returns a code for it.
+  `playerSupports(message, 'avatars')` checks it.
+- **Declaring.** Sender → player: `avatars-pending` with `{ id }`, between `begin` and `end` of that log, at
+  most once. One out of place (before `begin`, another `id`, malformed) is ignored; a second one makes the
+  avatar data "none". Neither fails the handoff.
+- **Sending.** Sender → player: `avatars` with `{ id, avatars }`, once, after `avatars-pending`, before or
+  after `end`. `avatars` is a list of `[author name, spec]` pairs; an empty list means there is none. One
+  without a declaration is ignored.
+  `playerAvatarsMessage(id, avatars)` builds it and throws outside the limits:
+  - at most `PLAYER_MAX_AVATAR_ENTRIES` (4096) pairs;
+  - a name is 1 to `PLAYER_MAX_AVATAR_NAME` (256) UTF-16 units, with no `|`, line break, control character
+    or bidirectional override;
+  - a spec is the text of an `avatar` meta value: 1 to 192 characters of printable ASCII without `% ; | =`.
+- **Meaning.** The player applies each spec to the author of that name exactly as an `avatar` meta value on
+  that author's log lines would be, read by the same parser, and in place of any spec the log itself gives
+  that name. A spec the parser cannot use is dropped and that author keeps the default look. The first pair of
+  a name wins.
+- **Errors.** Avatar data is supplemental, so it never fails the log: only the log's own messages (`begin`,
+  the chunks, `end`) out of order or in the wrong sizes do. Once avatar data is declared, a malformed
+  `avatars`, one for another `id`, a second `avatars` or a second declaration makes it "none", and a good list
+  after that does not bring it back; before a declaration such messages are ignored. After the log is
+  complete, a malformed `avatars` for this log, or the sender's `error` for this log, counts as "none".
+  Every other message after the log is ignored. The `ack` still comes when the log is complete, so a sender
+  may stop listening then and post `avatars` later to the window it holds.
+- **Waiting.** The player starts playback as soon as the log can play, unless avatar data was declared and has
+  not arrived. Then it waits: after `PLAYER_AVATARS_NOTICE_MS` (1 s) a reserved slot under the bar shows
+  "Loading avatars…" with a **Start without avatars** button, laid out from the start so nothing moves; at
+  `PLAYER_AVATARS_LIMIT_MS` (4 s) it starts without them. Data that arrives after playback started is
+  ignored: looks never change during a run. Data that arrives before the log can play is applied before the
+  first frame. A view that starts with `hide=avatars` does not wait at all: it starts as soon as the log can
+  play, drops a pending supplement and does not fetch a link's; turning avatars on later shows the log's own
+  specs and the default faces.
+- **Without a declaration** nothing changes: local files, `npx gource-online` and older senders play as
+  before.
+
+### By link
+
+A log by URL can name its avatar data in the same link: `avatars=<URL>` in the fragment, beside `src`.
+A link that carries it can be shared and reloaded like any other, and shows the same avatars wherever it opens.
+
+- **Trust.** The URL obeys exactly the rules of `src`: an absolute URL or a path on the player's own origin,
+  from the player's origin or one of `sources` (the build's `GOURCE_PLAYER_SOURCES`), with no credentials and
+  no fragment. A link whose `avatars` URL fails them still plays its log, without the avatar data: the player
+  drops the parameter and does not fetch it. `playerUrl` throws on such a URL instead.
+- **Fetching.** The player fetches it at the same time as the log, with `PLAYER_LOG_FETCH` (no credentials,
+  no referrer, `redirect: 'error'`), each time the link is opened or reloaded. A retry of the same log reuses
+  the outcome and does not wait again. The server answers with CORS for the
+  player's origin like a log server, and never sends `Access-Control-Allow-Credentials`; the URL must only
+  ever reach what anyone could download.
+- **Document.** The response is status 200, `Content-Type: application/json` (parameters allowed), at most
+  `PLAYER_MAX_AVATAR_DATA_BYTES` (4 MiB, which every list within the limits fits), UTF-8, and exactly this
+  object:
+
+  ```json
+  {"avatars": [["Jane Doe", "v:2,tint:3366cc,acc:crown,top:curly"], ["bob", "v:1,acc:glasses"]]}
+  ```
+
+  The object has no other key. `avatars` follows the limits and rules of the `avatars` message: at most 4096
+  pairs, the same name and spec checks, the first pair of a name winning, an empty list for none.
+  `playerAvatarData(avatars)` writes it and `parsePlayerAvatarData(text)` reads it.
+- **Errors.** Anything else is "none" and the log plays without the avatar data: a network or CORS error, a
+  redirect, another status or content type, a longer body, bytes that are not UTF-8, JSON of another shape or a
+  pair outside the limits. One bad pair makes the whole document "none".
+- **Waiting.** The rule above applies unchanged. The player waits once the log can play: "Loading avatars…" and
+  **Start without avatars** after 1 s, a start without them at 4 s, data after the start ignored. With
+  `o.hide=avatars` the data is not fetched.
+- **Sharing.** The link the player keeps in the address bar, and the one it shares, keep `avatars`.
+- **Older players.** A player without this feature, including `0.2.0-beta.4` and earlier, refuses a link with
+  an `avatars` key as it refuses any unknown key ("This player link is not valid"). It fetches nothing, and it
+  plays nothing either. A page adds `avatars` only to links for a player that has the feature: one that serves
+  `avatars/catalogue.json` (section 9 of [custom-avatars.md](custom-avatars.md)) reads it.
+
+`PlayerHandoffReceiver` reports a declared list with the log (`complete` with `avatars`), or `avatars:
+'pending'` and later one `avatars` result. The version stays 1: a version change would make every older
+player refuse the whole handoff.
+
+## Avatar preview
+
+`?avatar-preview` in the player's query opens a mode of its own: no log, no handoff, no `ready`, no handoff
+timeout and no playback events. It draws one avatar spec on the player's background, for an avatar editor
+that embeds or opens it. Its input is in the fragment only, so no server sees it:
+`?avatar-preview#spec=<spec>&name=<log name>&view=both|base|ai&background=rrggbb`. `view` picks the avatar as
+it always shows (`base`), as it shows during AI-assisted work (`ai`) or both side by side (the default); the
+name seeds the default face and, without a tint, the colour.
+
+- Player → sender: `avatar-preview-ready` with `{ spec, revision }`, the newest spec version the player reads
+  and its catalogue revision, to each allowed sender origin in turn.
+- Sender → player: `avatar-preview` with `{ seq, spec, name, view?, background? }`; `seq` is an integer from 0
+  to 2³¹ − 1, and `spec` and `name` are at most `PLAYER_MAX_AVATAR_PREVIEW_TEXT` (256) characters.
+- Player → sender, to that sender's origin only: `avatar-preview-state` with `{ seq, ok, applied, dropped }`:
+  whether the spec gives an avatar, the canonical text of what is drawn (empty for the default look) and the
+  ids it dropped (unknown, or a second accessory for a slot).
+
+A page that only needs pictures can skip the preview and draw avatars itself from the player's avatar files
+([custom-avatars.md](custom-avatars.md), "Static render").
 
 ## Events for the sender
 
@@ -141,6 +249,11 @@ never arrives.
 - `GOURCE_PLAYER_TEST_BUILD=1`: also allows http loopback origins and the placeholder engine, for tests only.
   A release build allows neither.
 
+A page may also put `?preset=<style>` in the player's query: a built-in style (`calm`, `clear`, `abstract` or
+`default`) for the first log the player opens, under the handoff's `o.<option>` values. It is outside this
+protocol: `playerUrl` neither builds nor checks it, and the player ignores an unknown value
+([apps/player/README.md](../../apps/player/README.md#styles)).
+
 It sends the headers above (`src/headers.ts`, emitted as `_headers`). `apps/player/tests/player.spec.ts`
 runs the built player on real origins, with no request interception:
 - a sender page in an iframe, and in a new window under `same-origin-allow-popups`;
@@ -148,6 +261,8 @@ runs the built player on real origins, with no request interception:
   allowed origin, which is ignored too (the first sender fixes the origin);
 - a log server, including a redirect to an allowed log, which `redirect: 'error'` refuses;
 - a hostile origin that may neither embed the player nor hand it a log, nor hear its events;
+- avatar data with the log, after it, never (the notice, **Start without avatars**, the 4 s limit), late and
+  out of order, and the avatar preview's fragment and live updates;
 - the sender hearing a log open, start and end, by URL, handed over and embedded, never with a name.
 
 ## Not covered here

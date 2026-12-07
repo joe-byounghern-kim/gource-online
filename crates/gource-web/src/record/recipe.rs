@@ -16,8 +16,10 @@
 //! `options` holds the non-default Gource options of the snapshot before
 //! the forced overrides (those follow from the recording options), as
 //! `Settings::option_value` reports them (multi-value options joined by
-//! `\n`), plus `hash-seed` always (REC-75). `record` holds the non-default
-//! recording options, with `record-viewport` and `record-ui-scale` always
+//! `\n`), plus `hash-seed` always (REC-75) and `avatar-faces` always (the
+//! player's default for it is not the engine's, so a recipe states it).
+//! `record` holds the non-default recording options, with
+//! `record-viewport` and `record-ui-scale` always
 //! present and resolved (REC-70). Reproducing is applying `options` to the
 //! default settings by name and `record` to the recording options: same
 //! build and same log give the same frames (REC-73).
@@ -65,8 +67,11 @@ impl RecipeKind {
 }
 
 /// The non-default Gource options of `settings`, in option-table order,
-/// with `hash-seed` always.
+/// with `hash-seed` and `avatar-faces` always.
 pub fn non_default_options(settings: &Settings) -> Vec<(&'static str, String)> {
+    /// `hash-seed` (REC-75), and `avatar-faces`, on by default in the player
+    /// and off in the engine: a reader cannot tell from its absence which.
+    const ALWAYS: [&str; 2] = ["hash-seed", "avatar-faces"];
     let defaults = Settings::default();
     Settings::option_names()
         .iter()
@@ -75,7 +80,7 @@ pub fn non_default_options(settings: &Settings) -> Vec<(&'static str, String)> {
         .filter(|&name| name != "font-scale" || !settings.default_font_scale)
         .filter_map(|name| {
             let v = settings.option_value(name)?;
-            (name == "hash-seed" || defaults.option_value(name).as_deref() != Some(v.as_str()))
+            (ALWAYS.contains(&name) || defaults.option_value(name).as_deref() != Some(v.as_str()))
                 .then_some((name, v))
         })
         .collect()

@@ -13,6 +13,12 @@ export interface GourceApp {
   append_batch(batch: Uint8Array): void;
   /** The log is complete: the run becomes seekable. */
   finish_log(total_bytes: number): void;
+  /**
+   * A custom avatar for the author `name`, supplied beside the log: `spec` is the text of an `avatar` meta value, read
+   * by the same parser. It replaces the log's own for that name until the next `begin_log`. False when the text gives
+   * no avatar, the name has one supplied already or 4096 names have one.
+   */
+  set_avatar(name: string, spec: string): boolean;
 
   // loop
   /** Advance and render; called from requestAnimationFrame. In fixed-dt mode it only redraws. */
@@ -56,6 +62,20 @@ export interface GourceApp {
   status(): string;
 }
 
+/** The avatar preview of an avatar editor (viewer#182): one avatar spec drawn twice, as always and with AI. */
+export interface AvatarPreview {
+  free(): void;
+  /** Shows `spec` (an `avatar` meta value) for the log name `name`; false when it gives no avatar (the default look shows). */
+  set_spec(spec: string, name: string): boolean;
+  /** Draws both avatars (`both`), or only as it always shows (`base`) or during AI-assisted work (`ai`); false for another name. */
+  set_view(name: string): boolean;
+  /** A Gource option such as `avatar-faces` or `decor-motion`; throws on invalid input. */
+  set_option(name: string, value: string): void;
+  resize(css_width: number, css_height: number, device_pixel_ratio: number): void;
+  /** Draws it `seconds` after it started (the glow's pulse). */
+  draw(seconds: number): void;
+}
+
 /** Worker-side incremental parser of the Gource custom log. */
 export interface LogParser {
   free(): void;
@@ -82,6 +102,10 @@ export interface EngineStatus {
   files: number;
   users: number;
   dirs: number;
+  /** Custom avatar specs the log holds (viewer#182; absent in the mock and older engines). */
+  avatars?: number;
+  /** Users on screen drawn with a custom avatar; 0 while `hide` includes `avatars`. */
+  avatar_users?: number;
   fps: number;
   frame_ms: number;
   sim_ms: number;
@@ -110,6 +134,7 @@ export interface GourceWasmModule {
   default: (init?: unknown) => Promise<unknown>;
   GourceApp: new (canvas: HTMLCanvasElement) => GourceApp;
   LogParser: new () => LogParser;
+  AvatarPreview: new (canvas: HTMLCanvasElement) => AvatarPreview;
 }
 
 /** Engine entry points the page uses, real or mock. */

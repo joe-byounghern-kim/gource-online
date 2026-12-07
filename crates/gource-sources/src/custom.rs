@@ -40,7 +40,10 @@
 //!   ([`crate::canonicalize`]). Malformed meta never costs the line; it is
 //!   counted in [`ParseStats::bad_meta`]. After
 //!   [`gource_core::events::MAX_ATTR_SETS`] distinct credit sets, further
-//!   new sets are dropped (and counted).
+//!   new sets are dropped (and counted). The first valid custom avatar
+//!   (`avatar=...`) on any line of a commit goes to
+//!   [`CommitSink::avatar`] for the commit's (filtered) username, right
+//!   before the commit itself.
 //! - **Timestamp.** A value with a `-` after its first byte is a date string
 //!   (`datetime` module). Anything else is read with `atoll`: leading white
 //!   space, an optional sign, digits, then anything; saturating on overflow.
@@ -77,6 +80,7 @@
 //! (or from a reused carry buffer when a line spans chunks) and the commit in
 //! progress lives in buffers that are cleared, not freed, between commits.
 
+use gource_core::avatar::AvatarSpec;
 use gource_core::events::{ChangeEvent, ChangeKind};
 
 use crate::attrs::{self, OwnedAttrs, SetCap};
@@ -223,6 +227,8 @@ impl CustomLogParser {
             }
             event = self.meta.event();
             pr = self.meta.take_pr();
+            let avatar = self.meta.take_avatar();
+            self.pending.avatar = self.pending.avatar.or(avatar);
         }
         self.pending.add_file(&rec, event);
         if let Some(payload) = pr {
@@ -270,6 +276,9 @@ impl CustomLogParser {
             attrs: &attrs,
             byte_offset: pending.byte_offset,
         };
+        if let Some(spec) = pending.avatar {
+            sink.avatar(username, spec);
+        }
         if pending.pr.is_empty() {
             sink.commit(&commit);
         } else {
@@ -314,6 +323,8 @@ struct Pending {
     /// AI credits of every line of the commit, not yet canonical.
     attrs: OwnedAttrs,
     pr: Vec<(u32, OwnedPrLifecycle)>,
+    /// The first valid custom avatar on a line of the commit.
+    avatar: Option<AvatarSpec>,
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -332,6 +343,7 @@ impl Pending {
         self.files.clear();
         self.attrs.clear();
         self.pr.clear();
+        self.avatar = None;
     }
 
     /// `RCommitFile::RCommitFile`: filter the name, root it with `/`.

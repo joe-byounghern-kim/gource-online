@@ -10,7 +10,7 @@ import { aiStartOptions } from '../../src/ai/stored';
 import { parseWasmError } from '../../src/errors';
 import { HIDE_ELEMENTS, RESTART_OPTIONS, isDefault } from '@gource-online/viewer/options';
 
-test('AI option defaults stay out of a link; decorations is the last hide element; ai-filter restarts', () => {
+test('AI option defaults stay out of a link; decorations and avatars end the hide elements; ai-filter restarts', () => {
   for (const [name, value] of [
     ['ai-style', 'default'],
     ['ai-filter', 'all'],
@@ -20,7 +20,7 @@ test('AI option defaults stay out of a link; decorations is the last hide elemen
   ]) {
     expect(isDefault(name!, value!)).toBe(true);
   }
-  expect(HIDE_ELEMENTS.at(-1)).toBe('decorations');
+  expect(HIDE_ELEMENTS.slice(-2)).toEqual(['decorations', 'avatars']);
   expect(RESTART_OPTIONS.has('ai-filter')).toBe(true);
 });
 

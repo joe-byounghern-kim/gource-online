@@ -1256,8 +1256,10 @@ reliable cue there; text is the reliable channel. The builder draws a badge at l
 visible when zoomed out and a 4K recording (F3, `ui_scale` 2) is the 1080p view, sharper; a
 render test at `ui_scale` 1 and 2 asserts the ratio of badge to avatar is equal.
 (c) Motion: flutter and lean are small and fixed, and `decor-motion=off` removes them
-(AI-77); the page sets that option once from `prefers-reduced-motion` when the URL does not
-give it, which keeps recordings deterministic because the option is part of the snapshot.
+(AI-77); the page sets that option from `prefers-reduced-motion` when neither the URL nor a
+stored choice gives it, at the start and again whenever the OS setting changes until the viewer
+picks a value (never into storage, never during a recording). Recordings stay deterministic
+because the option is part of the snapshot.
 (d) Keyboard and screen readers: hover is mouse-only and the key is canvas text, so the
 panel section is the accessible route; it lists every agent seen, with counts, as real text
 (e2e check, section 8.3).
@@ -1292,7 +1294,7 @@ All through `Settings::apply_option` / `option_value` and the round-trip test
 | `agent-key` | boolean | false | Live | AI-59 |
 | `ai-person-stats` | boolean | true | Live | AI-76; false: no hover line, empty `contributors` |
 | `ai-leaderboard` | boolean | false | Live | AI-76; the panel's contributor list |
-| `decor-motion` | `full` / `off` | `full` | Live | AI-77; the page sets `off` once from `prefers-reduced-motion` |
+| `decor-motion` | `full` / `off` | `full` | Live | AI-77; the page follows `prefers-reduced-motion` until the viewer chooses |
 | `claimed-styles` | boolean | true | Live | AI-49; registered by the later spec "claimed styles" (F4), listed here so the URL and snapshot grammar is fixed; mirrored in the URL and listed in the snapshot (AI-72) |
 | `hide` | gains element `decorations`; alias `hide-decorations` | not hidden | Live | `HIDE_FIELDS` becomes 12 entries, `options.rs:52`; `HIDE_ELEMENTS`, `web/src/options.ts:75-87` |
 

@@ -24,7 +24,10 @@
 //! - `UserForceFunctor`'s `std::set<RUser*> seen` becomes a per-user stamp
 //!   (`force_seen`), with the same "dedupe only items spanning several
 //!   leaves" rule.
-//! - No avatars: every user has the `user.png` graphic (384 x 512).
+//! - No avatar images: every user has the `user.png` graphic (384 x 512).
+//!   Port addition: a custom avatar from the log ([`crate::avatar`]) tints
+//!   it and adds parts and accessories, and `avatar-faces` gives every user
+//!   a default face, unless the viewer hides custom avatars.
 //!
 //! Port addition, the assist state of AI attribution (AI-31): while one of
 //! the user's actions on screen (the front pending one, or an unfinished
@@ -40,6 +43,7 @@ use glam::{Vec2, Vec3};
 
 use crate::action::RAction;
 use crate::arena::Id;
+use crate::avatar::{AvatarSpec, DefaultFace, default_face, display_colour};
 use crate::events::StrId;
 use crate::file::FileId;
 use crate::hash::{DEFAULT_HASH_SEED, colour_hash, keyed_u64, stream_key};
@@ -118,6 +122,11 @@ pub(crate) struct RUser {
     /// `(style epoch, attr_set)` the cached `style` was resolved for.
     pub(crate) style_key: Option<(u32, u32)>,
     pub(crate) style: ResolvedStyle,
+    /// The custom avatar the log gives this user's name; `None`: the
+    /// default look.
+    pub(crate) avatar: Option<AvatarSpec>,
+    /// The name's default face ([`default_face`]).
+    pub(crate) face: DefaultFace,
 }
 
 /// Flutter base phase of the user with log string id `id`, in `[0, 1)`.
@@ -169,6 +178,8 @@ impl RUser {
             deco_phase0: phase_of(log_id),
             style_key: None,
             style: ResolvedStyle::default(),
+            avatar: None,
+            face: default_face(name),
         };
 
         user.assign_user_image(seed);
@@ -265,12 +276,27 @@ impl RUser {
         self.pawn.mouseover = over;
     }
 
-    /// `getColour()`.
-    pub(crate) fn colour(&self) -> Vec3 {
+    /// The custom avatar drawn now: none with `hide=avatars`.
+    pub(crate) fn shown_avatar(&self, settings: &Settings) -> Option<AvatarSpec> {
+        self.avatar.filter(|_| !settings.hide_avatars)
+    }
+
+    /// The user's own colour: the shown custom avatar's tint, softened like
+    /// a name colour ([`display_colour`]), or else the name colour.
+    pub(crate) fn contributor_colour(&self, settings: &Settings) -> Vec3 {
+        match self.shown_avatar(settings).and_then(|a| a.tint) {
+            Some(tint) => display_colour(tint),
+            None => self.usercol,
+        }
+    }
+
+    /// `getColour()`, with [`RUser::contributor_colour`] in place of the
+    /// name colour: what the graphic is drawn in.
+    pub(crate) fn display_colour(&self, settings: &Settings) -> Vec3 {
         if self.pawn.selected {
             return Vec3::ONE;
         }
-        self.usercol
+        self.contributor_colour(settings)
     }
 
     /// `getNameColour()`.
@@ -525,6 +551,13 @@ impl RUser {
     }
 
     /// The flutter phase at the user's current age, in `[0, 1)`.
+    /// The accessory glow's pulse phase in `[0, 1)`: 0.75 cycles a second
+    /// (at most 1 Hz), from the same per-user offset as the decorations.
+    pub(crate) fn avatar_phase(&self) -> f32 {
+        let p = self.deco_phase0 + 0.75 * self.pawn.elapsed as f64;
+        (p - libm::floor(p)) as f32
+    }
+
     pub(crate) fn deco_phase(&self) -> f32 {
         let p = self.deco_phase0 + 1.5 * self.pawn.elapsed as f64;
         (p - libm::floor(p)) as f32
@@ -596,7 +629,7 @@ mod tests {
             u.name_label(&settings).unwrap().0,
             settings.selection_colour
         );
-        assert_eq!(u.colour(), Vec3::ONE);
+        assert_eq!(u.display_colour(&settings), Vec3::ONE);
     }
 
     #[test]

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="50 10 278 230" data-colour="hair">
+  <title>Bob</title>
+  <path d="M77.1 195.5 A118.5 118.5 0 1 1 299.9 195.5 Q306 200 290 216 Q272 222 266 206 Q276 168 272 128 L104 128 Q100 168 110 206 Q104 222 86 216 Q70 200 77.1 195.5 Z" fill="#cfcfcf"/>
+  <path d="M104 128 L272 128 L274 140 L102 140 Z" fill="#a6a6a6"/>
+  <path d="M126 84 Q154 56 198 54 Q166 68 138 96 Z" fill="#efefef"/>
+</svg>

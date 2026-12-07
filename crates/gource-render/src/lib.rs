@@ -25,6 +25,8 @@
 //! dozen draw calls regardless of entity count.
 
 mod agent_key;
+mod avatar;
+pub mod avatar_atlas;
 mod builder;
 mod deco;
 pub mod deco_atlas;
@@ -34,6 +36,7 @@ mod spline;
 mod text;
 mod textbox;
 
+pub use avatar::AVATAR_TEXTURE_MAX_LEVEL;
 pub use builder::FrameBuilder;
 pub use deco::DECO_TEXTURE_MAX_LEVEL;
 pub use gource_core;
@@ -73,6 +76,10 @@ pub enum TextureId {
     /// `data/decorations.png`, the AI decoration atlas (cells in
     /// [`deco_atlas`]); mipmapped up to [`DECO_TEXTURE_MAX_LEVEL`].
     Deco,
+    /// `data/avatars.png`, the avatar part and accessory atlas (cells in
+    /// [`avatar_atlas`]), grey+alpha; mipmapped up to
+    /// [`AVATAR_TEXTURE_MAX_LEVEL`].
+    Avatar,
 }
 
 /// Coordinate space of a command's vertices.

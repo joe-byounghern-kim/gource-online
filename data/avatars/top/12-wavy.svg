@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="50 10 278 230" data-colour="hair">
+  <title>Wavy</title>
+  <path d="M77.5 186.8 A115.5 115.5 0 1 1 299.5 186.8 Q298 146 286 160 Q274 118 262 132 Q250 110 238 124 Q226 118 214 132 Q202 110 190 124 Q178 118 166 132 Q154 110 142 124 Q130 118 118 132 Q106 146 94 160 Z " fill="#cfcfcf"/>
+  <path d="M130 70 Q160 50 204 52 Q240 56 262 80" fill="none" stroke="#efefef" stroke-width="7" stroke-linecap="round"/>
+  <path d="M120 100 Q150 86 188 90 Q230 86 258 104" fill="none" stroke="#a6a6a6" stroke-width="5" stroke-linecap="round"/>
+</svg>

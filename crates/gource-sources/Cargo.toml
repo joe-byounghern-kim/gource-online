@@ -10,3 +10,6 @@ publish = false
 
 [dependencies]
 gource-core = { workspace = true }
+
+[dev-dependencies]
+serde_json = "1"

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="50 10 278 230" data-colour="hair">
+  <title>Ponytail</title>
+  <path d="M282 110 Q326 120 322 170 Q318 214 300 236 Q306 196 296 160 Q290 136 274 124 Z" fill="#cfcfcf"/>
+  <path d="M78.4 182.5 A113.5 113.5 0 1 1 298.6 182.5 Q284 124 246 112 Q214 104 188 112 Q156 104 124 116 Q94 130 84 181 Z" fill="#cfcfcf"/>
+  <path d="M124 116 Q156 104 188 112 Q214 104 246 112 Q262 116 276 128 Q238 120 190 124 Q142 122 108 142 Z" fill="#a6a6a6"/>
+  <rect x="270" y="112" width="20" height="14" rx="5" fill="#a6a6a6" transform="rotate(24 280 119)"/>
+</svg>

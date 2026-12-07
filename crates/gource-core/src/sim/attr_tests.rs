@@ -454,3 +454,85 @@ fn attr_stats_are_bounded_for_hostile_logs() {
     assert_eq!(claude.models.len(), STATS_MAX_MODELS);
     assert_eq!(claude.other_models, 3000 - STATS_MAX_MODELS as u32);
 }
+
+#[test]
+fn accessories_come_with_ai_assisted_work_only() {
+    let mut log = scenario();
+    for (user, text) in [("jane", "v:2,acc:crown"), ("bob", "v:2,acc:glasses")] {
+        let u = log.intern(user);
+        log.set_avatar(u, crate::avatar::AvatarSpec::parse(text).0.unwrap());
+    }
+    // The envelope does not depend on the AI decorations being drawn, nor
+    // on any AI style at all.
+    for options in [
+        &[][..],
+        &[("hide", "decorations")][..],
+        &[("ai-style", "none")][..],
+    ] {
+        let mut sim = sim_with(options);
+        let mut view = SceneView::default();
+        let (mut jane_max, mut bob_max, mut jane_off) = (0.0f32, 0.0f32, false);
+        for _ in 0..1200 {
+            frames(&mut sim, &log, &mut view, 1);
+            if let Some(u) = user_view(&sim, &view, "jane") {
+                assert_ne!(u.avatar.accessories, 0);
+                jane_max = jane_max.max(u.avatar.ai);
+                jane_off |= jane_max == 1.0 && u.avatar.ai == 0.0;
+                assert_eq!(
+                    u.avatar.ai,
+                    if u.avatar.ai > 0.0 {
+                        sim.users[sim.user_map["jane"]].attr_env
+                    } else {
+                        0.0
+                    }
+                );
+            }
+            if let Some(u) = user_view(&sim, &view, "bob") {
+                bob_max = bob_max.max(u.avatar.ai);
+            }
+        }
+        assert_eq!(jane_max, 1.0, "{options:?}");
+        assert!(
+            jane_off,
+            "jane's accessories go when the credited work is done"
+        );
+        assert_eq!(bob_max, 0.0, "bob's work is never AI-assisted");
+    }
+}
+
+/// "AI" for accessories is an Assist or Agent credit (the `ai` selector),
+/// never a bot account: a user credited to a bot only is credited (its
+/// `attr_env` rises) but wears no accessory.
+#[test]
+fn accessories_never_come_with_bot_only_credits() {
+    const BOT: Credit = (AttrKind::Bot, "renovate", None);
+    let mut specs: Vec<Spec> = vec![(1000, "rob", &[("/a", A)], &[BOT])];
+    let paths: Vec<String> = (0..20).map(|i| format!("/b/{i}")).collect();
+    let changes: Vec<[(&str, ChangeKind); 1]> = paths.iter().map(|p| [(p.as_str(), A)]).collect();
+    for (i, c) in changes.iter().enumerate() {
+        specs.push((1100 + i as i64 * 100, "rob", c, &[BOT]));
+    }
+    let mut log = ai_log(&specs);
+    let rob = log.intern("rob");
+    log.set_avatar(
+        rob,
+        crate::avatar::AvatarSpec::parse("v:2,acc:crown").0.unwrap(),
+    );
+    for options in [&[][..], &[("ai-style", "none")][..]] {
+        let mut sim = sim_with(options);
+        let mut view = SceneView::default();
+        let (mut seen, mut credited) = (false, 0.0f32);
+        for _ in 0..600 {
+            frames(&mut sim, &log, &mut view, 1);
+            if let Some(u) = user_view(&sim, &view, "rob") {
+                seen = true;
+                assert_ne!(u.avatar.accessories, 0, "the spec is drawn");
+                assert_eq!(u.avatar.ai, 0.0, "a bot credit is not AI: {options:?}");
+                credited = credited.max(sim.users[sim.user_map["rob"]].attr_env);
+            }
+        }
+        assert!(seen);
+        // The rule, not a quiet envelope, keeps the accessories off.
+        assert_eq!(credited, 1.0, "{options:?}");
+    }
+}

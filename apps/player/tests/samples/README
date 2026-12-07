@@ -13,6 +13,23 @@ The credits are in the custom log's meta field
 (timestamp|user|A/M/D|/path||ai=co:claude:Claude Opus 5.5), which C++
 Gource ignores. The events are synthetic.
 
+avatars.log is this port's own synthetic sample (GPL-3.0-or-later) for custom
+avatars (viewer#182), /#src=/samples/avatars.log: five people, four of them
+with an avatar spec on their first line (the meta pair
+avatar=v:2,tint:3366cc,acc:crown+glasses,top:curly,...): jane (blue, curly
+auburn hair, crown and glasses), Marcus Lee (short hair, beard, hoodie,
+headphones and bow tie), priya (green, ponytail, wizard hat and star pin) and
+Ana (a version 1 spec, orange tint only); tom keeps the default look. The
+player gives everyone a face from their name (avatar-faces), which the specs'
+parts replace. Accessories show only while the person's work on screen is
+AI-assisted: some of jane's commits are credited to Claude Opus 5.5 and two of
+Marcus Lee's to Claude Sonnet 5, so their accessories come and go, glowing;
+priya's never show. Add
+&o.user-style=ai%20%3D%3E%20hat%3Don%3B%20shades%3Don (ai => hat=on; shades=on)
+to see each contributor's own accessory replace the AI hat and shades in its
+slot. Custom avatars in the display controls (&o.hide=avatars) turns
+everything off; &o.avatar-faces=false keeps only the specs' parts.
+
 pull-request-lifecycle.log is a synthetic manual-testing sample for the real
 WASM engine (GPL-3.0-or-later). It has ordinary code events alongside three
 initial proposals, all six new event kinds, distinct owner/reviewer/requester/

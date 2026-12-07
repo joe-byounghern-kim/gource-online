@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="100 130 178 62" data-slot="eyewear" data-colour="8b6b4a">
+  <title>Goggles</title>
+  <path d="M108 160 L270 160" fill="none" stroke="#9a9a9a" stroke-width="10"/>
+  <rect x="124" y="138" width="56" height="44" rx="18" fill="#f2f2f2"/>
+  <rect x="198" y="138" width="56" height="44" rx="18" fill="#f2f2f2"/>
+  <rect x="132" y="146" width="40" height="28" rx="12" fill="#6e6e6e"/>
+  <rect x="206" y="146" width="40" height="28" rx="12" fill="#6e6e6e"/>
+  <path d="M140 152 L150 152 M214 152 L224 152" fill="none" stroke="#ffffff" stroke-width="4" stroke-linecap="round"/>
+</svg>

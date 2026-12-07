@@ -16,6 +16,8 @@
 //! Public surface (the contract other crates build against):
 //! - [`events`]: the append-only, interned commit store fed by `gource-sources`.
 //! - [`agents`]: the AI agent table (display name, tint, badge per agent id).
+//! - [`avatar`]: custom avatars (a contributor's tint and accessories) and
+//!   their text form in the custom log.
 //! - [`settings`]: Gource's tunables, addressed by Gource option names.
 //! - [`style`]: the contributor style rules (AI decorations).
 //! - [`input`]: pointer and keyboard events delivered by the host.
@@ -30,6 +32,7 @@
 //! wasm32 builds produce bit-identical simulations.
 
 pub mod agents;
+pub mod avatar;
 pub mod events;
 pub mod input;
 pub mod pr_style;

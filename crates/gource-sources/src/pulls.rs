@@ -313,6 +313,12 @@ impl<S: CommitSink> CommitSink for PullRequestMerger<S> {
     fn pr_log(&mut self, update: gource_core::events::PrLogUpdate) {
         self.inner.pr_log(update);
     }
+
+    fn avatar(&mut self, user: &str, spec: gource_core::avatar::AvatarSpec) {
+        // Keyed by user name: events emitted before the commit that carried
+        // it do not change whose avatar it is.
+        self.inner.avatar(user, spec);
+    }
 }
 
 #[cfg(test)]

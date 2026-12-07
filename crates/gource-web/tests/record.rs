@@ -776,6 +776,8 @@ fn recipe_round_trip_and_redaction() {
 
     let opts = sidecar.get("options").unwrap();
     assert_eq!(opts.get("hash-seed").unwrap().as_str(), Some("7"));
+    // Off is the engine's default, but not the player's: the recipe says it.
+    assert_eq!(opts.get("avatar-faces").unwrap().as_str(), Some("false"));
     assert_eq!(opts.get("title").unwrap().as_str(), Some("Secret project"));
     assert_eq!(opts.get("seconds-per-day").unwrap().as_str(), Some("0.3"));
     assert!(
@@ -926,4 +928,53 @@ fn plan_json_shape() {
     // the cheap estimate on its own
     let e = estimate(&log, &d.setup().sim_settings, 60, 5.0, 0.0);
     assert_eq!(e.range.len(), log.commit_count());
+}
+
+/// Custom avatars (#182): the recording fork draws the live log's avatars,
+/// and the live `hide=avatars` choice carries into it.
+#[test]
+fn recordings_draw_the_same_custom_avatars() {
+    use gource_core::avatar::{Accessory, display_colour};
+
+    let text: String = (0..40)
+        .map(|i| {
+            let t = 1_700_000_000 + i * 3600;
+            format!(
+                "{t}|jane|A|/src/{i}.rs||avatar=v:1,tint:3366cc,acc:crown+glasses\n{}|bob|M|/README.md\n",
+                t + 60
+            )
+        })
+        .collect();
+    let log = parse_log(text.as_bytes());
+    assert_eq!(log.avatar_count(), 1);
+    let pairs = [("record-max-seconds", "2")];
+    let mut d = driver(&log, &pairs).unwrap();
+    assert_eq!(d.engine().log().avatars(), log.avatars());
+    let frames = record(&mut d, CAP);
+    let scene = d.engine().scene_view();
+    let wearing: Vec<_> = scene
+        .users
+        .iter()
+        .filter(|u| u.avatar.accessories != 0)
+        .collect();
+    assert_eq!(wearing.len(), 1, "jane only");
+    assert_eq!(
+        wearing[0].avatar.accessories,
+        Accessory::named("crown").bit() | Accessory::named("glasses").bit()
+    );
+    assert_eq!(wearing[0].colour, display_colour([0x33, 0x66, 0xcc]));
+    let status = d.engine().status();
+    assert_eq!((status.avatars, status.avatar_users), (1, 1));
+
+    let hidden = Settings {
+        hide_avatars: true,
+        ..Settings::default()
+    };
+    let mut h = driver_with(&log, hidden, &pairs, FakeBackend::default()).unwrap();
+    let plain = record(&mut h, CAP);
+    let scene = h.engine().scene_view();
+    assert!(scene.users.iter().all(|u| u.avatar.accessories == 0));
+    assert_eq!(h.engine().status().avatar_users, 0);
+    assert_eq!(plain.len(), frames.len());
+    assert_ne!(plain.last().unwrap().hash, frames.last().unwrap().hash);
 }

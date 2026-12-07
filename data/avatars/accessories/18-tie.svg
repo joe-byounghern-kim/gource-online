@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="166 250 46 132" data-slot="neck" data-colour="2b5fb8">
+  <title>Tie</title>
+  <path d="M178 256 L200 256 L196 272 L182 272 Z" fill="#d6d6d6"/>
+  <path d="M182 272 L196 272 L206 352 L189 374 L172 352 Z" fill="#f0f0f0"/>
+  <path d="M180 300 L200 292 M177 326 L203 316 M175 350 L205 340" fill="none" stroke="#b8b8b8" stroke-width="4"/>
+</svg>

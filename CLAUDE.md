@@ -225,7 +225,8 @@ pnpm install && pnpm -C apps/cli typecheck && pnpm -C apps/cli test   # the npx 
 E2E_CLI=1 pnpm -C apps/player exec playwright test tests/cli-real.spec.ts  # the packed CLI via npx + real engine (build-cli.sh --pack)
 ```
 
-The player's address: `#src=<log URL>&title=<text>&o.<option>=<value>` plays a log (the protocol is in
+The player's address: `#src=<log URL>&title=<text>&avatars=<URL>&o.<option>=<value>` plays a log, with
+optional avatar data (the protocol is in
 `packages/protocol/src/player.ts`); a page may hand one over by postMessage; a local file can be opened or
 dropped on it. In a test build `?mock=1` uses the Canvas2D placeholder engine and `?fixed-dt=<s>` makes the
 simulation advance only through `window.__gource.step(n)`. A build fixes which origins may send it a log and

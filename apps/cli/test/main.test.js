@@ -680,6 +680,29 @@ test('the first signal stops it, a repeat that follows at once is ignored, and a
   assert.deepEqual(windows.exits, [130]);
 });
 
+test('echoed() waits until a repeat of the first signal is no longer an echo, still listening', async () => {
+  const proc = fakeProcess('linux');
+  let time = 1000;
+  const listening = stopSignal(proc, () => time);
+  /**
+   * What `promise` has settled to within 30 ms, or 'pending'.
+   * @param {Promise<void>} promise
+   */
+  const settled = (promise) => Promise.race([promise.then(() => 'done'), new Promise((done) => setTimeout(() => done('pending'), 30))]);
+  // Nothing heard: nothing to wait for yet.
+  assert.equal(await settled(listening.echoed()), 'pending');
+  proc.emit('SIGINT');
+  time += 100;
+  // 400 ms of the echo window are left: it waits, and the listeners stay.
+  const echoed = listening.echoed();
+  assert.equal(await settled(echoed), 'pending');
+  assert.equal(proc.listenerCount('SIGINT'), 1);
+  // Once the window has passed, it is done at once.
+  time += 400;
+  assert.equal(await settled(listening.echoed()), 'done');
+  assert.deepEqual(proc.kills, []);
+});
+
 test('end() stops listening and ends the process by the signal it is given', () => {
   const proc = fakeProcess('darwin');
   const listening = stopSignal(proc);

@@ -28,7 +28,7 @@ for one, say so. Never switch branches, stash or change the repository to change
    background, because it keeps serving until it is stopped:
 
    ```
-   npx -y gource-online@0.2.0-beta.4 --no-open
+   npx -y gource-online@0.2.0-beta.5 --no-open
    ```
 
 2. Read its output. It names the repository it reads: `Reading the history of <path>` when its
@@ -55,7 +55,7 @@ SIGTERM to the process listening on that port (`lsof -nP -iTCP:<port> -sTCP:LIST
 keeps running unnoticed. Give the user the command to run in their own terminal instead:
 
 ```
-npx -y gource-online@0.2.0-beta.4
+npx -y gource-online@0.2.0-beta.5
 ```
 
 It opens their browser, and Ctrl+C stops it. Or save the history to a file (below): it is then
@@ -73,7 +73,7 @@ repository, so it is never committed, and where other accounts on a shared machi
 (`mktemp -d` makes a folder only you can open):
 
 ```
-npx -y gource-online@0.2.0-beta.4 --output "$(mktemp -d)/history.gitlog"
+npx -y gource-online@0.2.0-beta.5 --output "$(mktemp -d)/history.gitlog"
 ```
 
 On Windows use `%TEMP%\history.gitlog` (that folder is yours alone). The command prints where it saved the file

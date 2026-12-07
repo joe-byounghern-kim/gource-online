@@ -1,0 +1,10 @@
+{
+  "_comment": "The default face pool (docs/features/custom-avatars.md, section 5): per slot, the ids a default face draws from and their weights, in draw order. Frozen: changing, reordering or adding an entry changes existing faces. New parts are never added here; a new pool needs a new revision and a new hash key.",
+  "revision": 1,
+  "top": [["none",1], ["short",3], ["side-part",3], ["spiky",2], ["curly",2], ["afro",2], ["bun",2], ["long",3], ["ponytail",2], ["mohawk",1], ["bob",2], ["buzz",2], ["wavy",2]],
+  "eyes": [["dots",3], ["round",3], ["happy",2], ["sleepy",2], ["wink",1], ["wide",1], ["sparkle",2], ["focused",2], ["glance",1], ["lashes",2]],
+  "mouth": [["smile",4], ["grin",2], ["open",1], ["flat",2], ["smirk",2], ["tongue",1], ["cat",2], ["ooh",1], ["laugh",2], ["teeth",1]],
+  "face": [["none",6], ["freckles",2], ["blush",2], ["beard",2], ["moustache",1], ["stubble",1], ["goatee",1], ["mole",1], ["brows",2], ["plaster",1]],
+  "body": [["none",4], ["collar",2], ["v-neck",2], ["hoodie",2], ["stripes",2], ["buttons",2], ["overalls",1], ["zip",2], ["pocket",2], ["heart",1], ["sash",1]],
+  "hair": [["black",3], ["dark-brown",3], ["brown",3], ["auburn",2], ["ginger",2], ["blonde",2], ["platinum",1], ["grey",1], ["blue",1], ["pink",1], ["green",1], ["purple",1]]
+}

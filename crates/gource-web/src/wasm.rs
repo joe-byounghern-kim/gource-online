@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The `wasm-bindgen` surface (PLAN section 4): `GourceApp` for the page and
-//! `LogParser` for the parsing worker.
+//! The `wasm-bindgen` surface (PLAN section 4): `GourceApp` for the page,
+//! `LogParser` for the parsing worker and `AvatarPreview` for an avatar
+//! editor's preview (viewer#182).
 
 use gource_core::settings::{OptionEffect, Settings};
 use gource_render_webgl2::WebGl2Backend;
@@ -10,6 +11,7 @@ use web_sys::{HtmlCanvasElement, Performance};
 
 use crate::engine::{Clock, Engine};
 use crate::parser::ChunkParser;
+use crate::preview::Preview;
 
 /// Runs once per realm (page and worker) when the module is initialised.
 #[wasm_bindgen(start)]
@@ -104,6 +106,14 @@ impl GourceApp {
             .append_batch(batch)
             .map(|_| ())
             .map_err(|e| JsError::new(&e.to_string()))
+    }
+
+    /// A custom avatar for the user named `name`, supplied beside the log:
+    /// `spec` is the text of an `avatar` meta value. It replaces the log's
+    /// own for that name until the next `begin_log`. False when the text
+    /// gives no avatar, the name has one already or 4096 names have one.
+    pub fn set_avatar(&mut self, name: &str, spec: &str) -> bool {
+        self.engine.supply_avatar(name, spec)
     }
 
     /// The log is complete: the run becomes seekable.
@@ -307,6 +317,71 @@ impl LogParser {
 
 /// Option names whose values hold contributor or file names (redacted
 /// from recipes, flagged on private share links).
+/// The avatar preview (viewer#182) on its own canvas: one avatar spec drawn
+/// twice, as it always shows (left) and during AI-assisted work, with its
+/// accessories glowing (right). No log, no simulation.
+#[wasm_bindgen]
+pub struct AvatarPreview {
+    preview: Preview<WebGl2Backend>,
+}
+
+#[wasm_bindgen]
+impl AvatarPreview {
+    /// Throws when WebGL2 is unavailable.
+    #[wasm_bindgen(constructor)]
+    pub fn new(canvas: HtmlCanvasElement) -> Result<AvatarPreview, JsValue> {
+        let backend = WebGl2Backend::new(&canvas)?;
+        Ok(AvatarPreview {
+            preview: Preview::new(backend, Settings::default()),
+        })
+    }
+
+    /// Show `spec` (the text form of the `avatar` meta value) for the log
+    /// name `name`, which gives the colour without a tint and the default
+    /// face. False when the text gives no avatar (the default look shows).
+    pub fn set_spec(&mut self, spec: &str, name: &str) -> bool {
+        self.preview.set_spec(spec, name)
+    }
+
+    /// Draw both avatars (`both`), or only as it always shows (`base`) or
+    /// during AI-assisted work (`ai`). False for another name.
+    pub fn set_view(&mut self, name: &str) -> bool {
+        self.preview.set_view(name)
+    }
+
+    /// A Gource option, for example `avatar-faces`, `decor-motion`,
+    /// `background-colour` or `hide`; throws on invalid input.
+    pub fn set_option(&mut self, name: &str, value: &str) -> Result<(), JsError> {
+        self.preview
+            .set_option(name, value)
+            .map(|_| ())
+            .map_err(|e| JsError::new(&crate::ai::option_error_message(&e)))
+    }
+
+    /// CSS size of the canvas and `devicePixelRatio`.
+    pub fn resize(&mut self, css_width: f64, css_height: f64, device_pixel_ratio: f64) {
+        let dpr = if device_pixel_ratio.is_finite() && device_pixel_ratio > 0.0 {
+            device_pixel_ratio
+        } else {
+            1.0
+        };
+        let device = |css: f64| {
+            if css.is_finite() && css > 0.0 {
+                ((css * dpr).round() as u32).max(1)
+            } else {
+                1
+            }
+        };
+        self.preview
+            .resize(device(css_width), device(css_height), dpr as f32);
+    }
+
+    /// Draw it `seconds` after it started (the glow's pulse).
+    pub fn draw(&mut self, seconds: f64) -> Result<(), JsValue> {
+        self.preview.draw(seconds)
+    }
+}
+
 #[wasm_bindgen]
 pub fn name_bearing_options() -> Vec<String> {
     gource_core::settings::NAME_BEARING_OPTIONS

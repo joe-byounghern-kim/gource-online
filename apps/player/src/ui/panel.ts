@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Collapsible control panel: four sections of Gource options. Live sections
-// call set_option as controls change; the Filters section re-simulates on
-// Apply (set_option for each filter, then restart()).
+// Collapsible control panel: a style choice (#183), then four sections of
+// Gource options. Live sections call set_option as controls change; the
+// Filters section re-simulates on Apply (set_option for each filter, then
+// restart()).
 
 import { h, icon } from '../dom';
 import {
@@ -15,15 +16,25 @@ import {
   type RangeDef,
   type SectionId,
 } from '@gource-online/viewer/options';
+import { STYLE_PRESETS, stylePreset, styleState, type StylePreset, type StyleState } from '../style-presets';
 
 export interface PanelHost {
   /** Applies one option; returns an error message or null. */
   setOption(name: string, value: string): string | null;
   /** Applies the filter options, then restarts the simulation; returns the first rejected option. */
   applyFilters(values: Array<[string, string]>): { name: string; message: string } | null;
+  /** Sets every style option to the style's values (null: Gource's defaults); returns an error message or null. */
+  applyStyle(preset: StylePreset | null): string | null;
   /** A section built by its feature module (F1: 'style'); the generic controls are skipped. */
   section?(id: SectionId): HTMLElement | null;
 }
+
+/** The style picker's choices, and what each says while the options show it. Custom is a state, not a choice. */
+const STYLE_CHOICES: ReadonlyArray<{ id: StyleState; label: string; intent: string }> = [
+  { id: 'default', label: 'Default', intent: 'Gource\'s own look.' },
+  ...STYLE_PRESETS.map((p) => ({ id: p.id, label: p.label, intent: p.intent })),
+  { id: 'custom', label: 'Custom', intent: 'Your own settings.' },
+];
 
 interface Control {
   def: OptionDef;
@@ -45,6 +56,7 @@ const HIDE_LABELS: Record<string, string> = {
   mouse: 'Mouse',
   root: 'Root',
   decorations: 'Decorations',
+  avatars: 'Custom avatars',
   'pull-requests': 'Pull requests',
 };
 
@@ -77,6 +89,11 @@ export class ControlPanel {
   private debounce = new Map<string, number>();
   private frame = new Map<string, string>();
   private raf = 0;
+  private readonly styleInputs = new Map<StyleState, HTMLInputElement>();
+  private readonly customStyle: HTMLElement;
+  private readonly styleIntent: HTMLElement;
+  private readonly styleFlash: HTMLElement;
+  private readonly styleError: HTMLElement;
 
   constructor(host: PanelHost, values: Map<string, string>, onClose: () => void) {
     this.host = host;
@@ -84,7 +101,32 @@ export class ControlPanel {
     this.applyBtn = h('button.btn.btn-primary.apply-filters', { type: 'button', disabled: true, onclick: () => this.apply() }, 'Apply filters');
     this.applyStatus = h('span.apply-status', { 'aria-live': 'polite' });
 
-    const body = h('div.panel-body');
+    // The style choice: native radios, so Tab reaches the chosen one and the arrow keys choose (#183).
+    const chips = h('div.style-choices');
+    for (const choice of STYLE_CHOICES) {
+      const input = h('input', { type: 'radio', name: 'gource-style', value: choice.id, 'data-style': choice.id, disabled: choice.id === 'custom' });
+      input.addEventListener('change', () => {
+        if (input.checked) this.chooseStyle(choice.id);
+      });
+      this.styleInputs.set(choice.id, input);
+      chips.append(h(`label.style-chip${choice.id === 'custom' ? '.is-custom' : ''}`, {}, input, h('span', {}, choice.label)));
+    }
+    this.customStyle = chips.lastElementChild as HTMLElement;
+    this.styleIntent = h('p.style-intent#style-intent');
+    // Abstract's bloom is strong: the flashing note of the record dialog, here too.
+    this.styleFlash = h('p.style-flash', { hidden: true }, icon('alert'), h('span', {}, 'Strong bloom: beams and bloom can flash. Hide Bloom to soften it.'));
+    this.styleError = h('span.control-error', { 'aria-live': 'polite' });
+    const style = h(
+      'fieldset.panel-style',
+      { 'data-control': 'style', 'aria-describedby': 'style-intent' },
+      h('legend', {}, 'Style'),
+      chips,
+      this.styleIntent,
+      this.styleFlash,
+      this.styleError,
+    );
+
+    const body = h('div.panel-body', {}, style);
     for (const section of SECTIONS) {
       const custom = host.section?.(section.id);
       if (custom) {
@@ -117,6 +159,24 @@ export class ControlPanel {
       ),
       body,
     );
+    this.syncStyle();
+  }
+
+  /** Shows which style the options are now: a choice, or Custom once the viewer changed one of its options. */
+  syncStyle(): void {
+    const state = styleState(this.values);
+    for (const [id, input] of this.styleInputs) input.checked = id === state;
+    this.customStyle.hidden = state !== 'custom';
+    this.styleIntent.textContent = STYLE_CHOICES.find((c) => c.id === state)?.intent ?? '';
+    this.styleFlash.hidden = state !== 'abstract';
+  }
+
+  private chooseStyle(id: StyleState): void {
+    if (id === 'custom') return;
+    const err = this.host.applyStyle(stylePreset(id));
+    this.styleError.textContent = err ?? '';
+    // A rejected style leaves the options as they were: show their state again.
+    this.syncStyle();
   }
 
   /** Reflects a value changed elsewhere (playback bar, URL, engine key press). */

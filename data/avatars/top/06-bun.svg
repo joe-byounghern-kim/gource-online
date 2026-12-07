@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="50 10 278 230" data-colour="hair">
+  <title>Bun</title>
+  <circle cx="188" cy="42" r="30" fill="#cfcfcf"/>
+  <path d="M170 30 Q182 18 198 22" fill="none" stroke="#efefef" stroke-width="6" stroke-linecap="round"/>
+  <path d="M78.5 178.4 A112.5 112.5 0 1 1 298.5 178.4 Q280 124 242 112 Q214 106 188 114 Q162 106 134 112 Q96 124 84 177 Z" fill="#cfcfcf"/>
+  <path d="M134 112 Q162 106 188 114 Q214 106 242 112 Q262 116 276 128 Q236 120 188 124 Q140 120 104 136 Z" fill="#a6a6a6"/>
+  <rect x="164" y="64" width="48" height="10" rx="5" fill="#a6a6a6"/>
+</svg>

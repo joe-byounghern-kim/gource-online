@@ -41,7 +41,9 @@
 //! blank lines), `ai-style` (`default`, `cape`, `shades`, `hat`, `none`),
 //! `ai-filter` (`all`, `only-assisted`, `exclude-assisted`), `agent-key`,
 //! `decor-motion` (`full`, `off`) and the `hide` element `decorations`
-//! (alias `hide-decorations`).
+//! (alias `hide-decorations`), and the `hide` element `avatars` (alias
+//! `hide-avatars`) for custom avatars, and `avatar-faces` (default faces for
+//! users without a part of their own; off by default).
 //!
 //! [`OptionEffect::Restart`] is returned for the filters (`ai-filter`
 //! included), the start/stop date and position and `rand-mode`; everything
@@ -58,7 +60,7 @@ use crate::settings::{
 use crate::style::{self, MAX_ECHO_BYTES};
 
 /// Elements of `--hide`, in the order `option_value("hide")` lists them.
-const HIDE_FIELDS: [&str; 13] = [
+const HIDE_FIELDS: [&str; 14] = [
     "date",
     "users",
     "tree",
@@ -72,6 +74,7 @@ const HIDE_FIELDS: [&str; 13] = [
     "root",
     "pull-requests",
     "decorations",
+    "avatars",
 ];
 
 /// Every option name [`Settings::apply_option`] accepts (canonical names;
@@ -90,6 +93,7 @@ pub(crate) const OPTION_NAMES: &[&str] = &[
     "hide-mouse",
     "hide-root",
     "hide-decorations",
+    "hide-avatars",
     "hide-pull-requests",
     "pull-request-mode",
     "pull-request-style",
@@ -166,6 +170,7 @@ pub(crate) const OPTION_NAMES: &[&str] = &[
     "ai-style",
     "ai-filter",
     "agent-key",
+    "avatar-faces",
     "decor-motion",
 ];
 
@@ -348,6 +353,7 @@ fn hide_flag<'a>(s: &'a mut Settings, field: &str) -> Option<&'a mut bool> {
         "mouse" => &mut s.hide_mouse,
         "root" => &mut s.hide_root,
         "decorations" => &mut s.hide_decorations,
+        "avatars" => &mut s.hide_avatars,
         "pull-requests" => &mut s.hide_pull_requests,
         _ => return None,
     })
@@ -367,6 +373,7 @@ fn hide_value(s: &Settings, field: &str) -> bool {
         "mouse" => s.hide_mouse,
         "root" => s.hide_root,
         "decorations" => s.hide_decorations,
+        "avatars" => s.hide_avatars,
         "pull-requests" => s.hide_pull_requests,
         _ => false,
     }
@@ -425,8 +432,10 @@ bool_options! {
     "hide-bloom" => hide_bloom,
     "hide-root" => hide_root,
     "hide-decorations" => hide_decorations,
+    "hide-avatars" => hide_avatars,
     "key" => show_key,
     "agent-key" => agent_key,
+    "avatar-faces" => avatar_faces,
     "pr-flow-hud" => pr_flow_hud,
     "disable-auto-rotate" => disable_auto_rotate,
     "disable-input" => disable_input,
@@ -1145,6 +1154,8 @@ mod tests {
             ("user-idle-time", "5", "5"),
             ("hide", "root,decorations", "root,decorations"),
             ("hide-decorations", "true", "true"),
+            ("hide", "decorations,avatars", "decorations,avatars"),
+            ("hide-avatars", "true", "true"),
             ("agent-key", "true", "true"),
             ("ai-style", "hat", "hat"),
             ("ai-style", "none", "none"),
@@ -1320,6 +1331,20 @@ mod tests {
         assert_eq!(s.option_value("hide").unwrap(), "date,root,decorations");
         apply_ok(&mut s, "hide-decorations", "false");
         assert_eq!(s.option_value("hide").unwrap(), "date,root");
+    }
+
+    #[test]
+    fn avatars_come_after_decorations_in_the_hide_list() {
+        let mut s = Settings::default();
+        apply_ok(&mut s, "hide", "avatars,decorations,users");
+        assert!(s.hide_avatars && s.hide_decorations && s.hide_users);
+        assert_eq!(s.option_value("hide").unwrap(), "users,decorations,avatars");
+        assert_eq!(s.option_value("hide-avatars").unwrap(), "true");
+        apply_ok(&mut s, "hide-avatars", "false");
+        assert!(!s.hide_avatars);
+        assert_eq!(s.option_value("hide").unwrap(), "users,decorations");
+        // Live: nothing to re-simulate.
+        assert_eq!(s.apply_option("hide", "avatars"), Ok(OptionEffect::Live));
     }
 
     #[test]

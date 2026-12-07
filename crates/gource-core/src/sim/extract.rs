@@ -22,13 +22,15 @@ use std::fmt::Write;
 use glam::{Vec2, Vec3};
 
 use super::Simulation;
+use crate::avatar;
 use crate::events::{EventLog, PrCompleteness, PrLogCoverage};
 use crate::frustum::Frustum;
 use crate::pr_style;
 use crate::pull_request::PrNode;
+use crate::user::RUser;
 use crate::view::{
-    ActionView, DirView, ExtensionCount, FileView, FontRole, LabelAnchor, LabelView, SceneView,
-    TextBoxView, TextRange, UserTexture, UserView,
+    ActionView, AvatarView, DirView, ExtensionCount, FileView, FontRole, LabelAnchor, LabelView,
+    SceneView, TextBoxView, TextRange, UserTexture, UserView,
 };
 
 impl Simulation {
@@ -371,6 +373,38 @@ impl Simulation {
         self.scratch_stack = stack;
     }
 
+    /// What is drawn over `user`'s graphic for its avatar: nothing with
+    /// `hide=avatars`; else the spec's parts, the default face's for slots
+    /// it leaves out when `avatar-faces` is on, and its accessories with the
+    /// AI envelope they fade with.
+    fn avatar_view(&self, user: &RUser) -> AvatarView {
+        let s = &self.settings;
+        if s.hide_avatars {
+            return AvatarView::default();
+        }
+        let spec = user.avatar;
+        let face = s.avatar_faces.then_some(&user.face);
+        let (parts, hair) = avatar::resolve_parts(spec.as_ref(), face);
+        let accessories = spec.map_or(0, |a| a.accessories);
+        let mut view = AvatarView {
+            parts: parts.map(|p| p.map_or(0, |i| i + 1)),
+            hair,
+            accessories,
+            ..AvatarView::default()
+        };
+        if view.is_empty() {
+            // Nothing to draw: the same view as no avatar at all.
+            return AvatarView::default();
+        }
+        if accessories != 0 {
+            // Only accessories use the envelope, the phase and the motion.
+            view.ai = self.ai_envelope(user);
+            view.phase = user.avatar_phase();
+            view.motion = if s.decor_motion { 1.0 } else { 0.0 };
+        }
+        view
+    }
+
     /// Users, action beams and user names (incl. the selected user and file
     /// names drawn last).
     fn extract_users(&mut self, view: &mut SceneView) {
@@ -392,14 +426,15 @@ impl Simulation {
                 view.users.push(UserView {
                     pos: user.pos(),
                     size: user.pawn.dims * scale,
-                    colour: user.colour(),
+                    colour: user.display_colour(s),
                     alpha: user.alpha(s),
                     texture: UserTexture::Default,
                     decor: if decorate {
-                        super::attr::user_decor(user, s.decor_motion)
+                        super::attr::user_decor(user, s)
                     } else {
                         Default::default()
                     },
+                    avatar: self.avatar_view(user),
                 });
 
                 for action in &user.active_actions {
@@ -588,7 +623,7 @@ impl Simulation {
             }
             view.hud.textbox = Some(TextBoxView {
                 lines: textbox_lines,
-                colour: user.colour(),
+                colour: user.display_colour(s),
                 pos: self.mousepos,
             });
         } else {

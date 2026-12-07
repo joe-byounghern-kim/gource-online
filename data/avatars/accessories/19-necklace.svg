@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="130 246 118 90" data-slot="neck" data-colour="e6c34a">
+  <title>Necklace</title>
+  <path d="M138 254 Q188 320 240 254" fill="none" stroke="#f0f0f0" stroke-width="4"/>
+  <path d="M188 298 L202 312 L188 330 L174 312 Z" fill="#f6f6f6"/>
+  <path d="M188 304 L194 312 L188 320 L182 312 Z" fill="#a8a8a8"/>
+</svg>

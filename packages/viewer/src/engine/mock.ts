@@ -8,7 +8,7 @@
 // Every API call is recorded in `window.__gourceMock.calls` for tests.
 
 import { HIDE_ELEMENTS, OPTIONS_BY_NAME, RESTART_OPTIONS, isColour, normaliseHide } from '../options';
-import type { EngineStatus, GourceApp } from './types';
+import type { AvatarPreview, EngineStatus, GourceApp } from './types';
 
 export interface MockCall {
   method: string;
@@ -160,6 +160,7 @@ export class MockEngine implements GourceApp {
 
   begin_log(): void {
     this.record('begin_log', []);
+    this.suppliedAvatars?.clear();
     this.commits = [];
     this.complete = false;
     this.resetSimulation();
@@ -189,6 +190,16 @@ export class MockEngine implements GourceApp {
   finish_log(total_bytes: number): void {
     this.record('finish_log', [total_bytes]);
     this.complete = true;
+  }
+
+  /** Supplied avatars: recorded, and counted by `status().avatars` (the placeholder draws none). */
+  readonly suppliedAvatars = new Map<string, string>();
+
+  set_avatar(name: string, spec: string): boolean {
+    this.record('set_avatar', [name, spec]);
+    if (!/^v:[12](,|$)/.test(spec) || this.suppliedAvatars.has(name) || this.suppliedAvatars.size >= 4096) return false;
+    this.suppliedAvatars.set(name, spec);
+    return true;
   }
 
   frame(now_ms: number): void {
@@ -455,6 +466,8 @@ export class MockEngine implements GourceApp {
         if (!isColour(value)) throw invalid('expected RRGGBB');
         break;
       case 'range':
+        // As in the engine, an empty font scale goes back to Gource's automatic one (the default here).
+        if (name === 'font-scale' && value.trim() === '') break;
         if (!Number.isFinite(Number(value)) || value.trim() === '') throw invalid('expected a number');
         break;
       case 'bool':
@@ -487,7 +500,8 @@ export class MockEngine implements GourceApp {
       }
     }
     const wasPrHidden = normaliseHide((this.options.get('hide') ?? '').split(',')).includes('pull-requests');
-    this.options.set(name, value);
+    if (name === 'font-scale' && value.trim() === '') this.options.delete(name);
+    else this.options.set(name, value);
     if (name === 'hide') {
       this.options.set('hide-pull-requests', String(normaliseHide(value.split(',')).includes('pull-requests')));
     } else if (name === 'hide-pull-requests') {
@@ -677,4 +691,71 @@ function mockStyleError(text: string): { code: string; line: number; message: st
     if (!line.includes('=>')) return { code: 'style_missing_arrow', line: i + 1, message: 'Rule needs a selector, => and properties.' };
   }
   return null;
+}
+
+/**
+ * The placeholder avatar preview (viewer#182): two circles, the right one ringed while the spec has accessories.
+ * Calls are recorded like the engine's, with the method prefixed `preview.`.
+ */
+export class MockAvatarPreview implements AvatarPreview {
+  private readonly ctx: CanvasRenderingContext2D;
+  private spec = '';
+  private ok = false;
+  private readonly options = new Map<string, string>();
+
+  constructor(private readonly canvas: HTMLCanvasElement) {
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas 2D is unavailable.');
+    this.ctx = ctx;
+    registry().calls.push({ method: 'preview.constructor', args: [] });
+  }
+
+  free(): void {
+    registry().calls.push({ method: 'preview.free', args: [] });
+  }
+
+  set_spec(spec: string, name: string): boolean {
+    registry().calls.push({ method: 'preview.set_spec', args: [spec, name] });
+    this.spec = spec;
+    // The placeholder's rule: a version 1 or 2 spec with any field besides `v`.
+    this.ok = /^(?:.*,)?v:[12](?:,|$)/.test(spec) && spec.split(',').some((f) => f !== '' && !f.startsWith('v:'));
+    return this.ok;
+  }
+
+  set_view(name: string): boolean {
+    registry().calls.push({ method: 'preview.set_view', args: [name] });
+    return name === 'both' || name === 'base' || name === 'ai';
+  }
+
+  set_option(name: string, value: string): void {
+    registry().calls.push({ method: 'preview.set_option', args: [name, value] });
+    if (!OPTIONS_BY_NAME.has(name)) throw new Error(`unknown option: ${name}`);
+    this.options.set(name, value);
+  }
+
+  resize(cssWidth: number, cssHeight: number, dpr: number): void {
+    registry().calls.push({ method: 'preview.resize', args: [cssWidth, cssHeight, dpr] });
+    this.canvas.width = Math.max(1, Math.round(cssWidth * dpr));
+    this.canvas.height = Math.max(1, Math.round(cssHeight * dpr));
+  }
+
+  draw(seconds: number): void {
+    // Without its time, so a test can count frames drawn.
+    registry().calls.push({ method: 'preview.draw', args: [] });
+    const { ctx, canvas } = this;
+    ctx.fillStyle = '#1a1a1a';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    const r = Math.min(canvas.width / 6, canvas.height / 3);
+    for (const [i, x] of [canvas.width / 4, (canvas.width * 3) / 4].entries()) {
+      ctx.beginPath();
+      ctx.arc(x, canvas.height / 2, r, 0, Math.PI * 2);
+      ctx.fillStyle = '#a0b4dc';
+      ctx.fill();
+      if (i === 1 && this.ok && this.spec.includes('acc:')) {
+        ctx.lineWidth = Math.max(2, r / 8) * (this.options.get('decor-motion') === 'off' ? 1 : 1 + 0.2 * Math.sin(seconds * 6));
+        ctx.strokeStyle = '#f2c23a';
+        ctx.stroke();
+      }
+    }
+  }
 }

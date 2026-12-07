@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="110 120 160 75" data-colour="ffffff">
+  <title>Lashes</title>
+  <ellipse cx="152" cy="160" rx="10" ry="12" fill="#262626"/>
+  <path d="M144 152 L134 144 M142 158 L131 155" fill="none" stroke="#262626" stroke-width="4" stroke-linecap="round"/>
+  <ellipse cx="225" cy="160" rx="10" ry="12" fill="#262626"/>
+  <path d="M233 152 L243 144 M235 158 L246 155" fill="none" stroke="#262626" stroke-width="4" stroke-linecap="round"/>
+</svg>

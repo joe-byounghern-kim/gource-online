@@ -3,12 +3,22 @@
 //! AI decorations (AI-52 to AI-58, AI-61): sprite quads from the decoration
 //! atlas around each avatar, and the glow quads of the bloom stream.
 //!
-//! The quads go into `frame.quads` in two blocks around the avatar block,
-//! each in `view.users` order: the back block (cape, then halo, per user)
-//! before the avatars and the front block (shades, hat, badge) after them,
-//! so the avatar range stays contiguous and each block is one draw command
-//! (two at most for the whole scene). Glow quads are appended to the bloom
-//! stream after the directory blooms and drawn by the same command.
+//! The quads go into `frame.quads` in two blocks around the user and avatar
+//! blocks, each in `view.users` order: the back block (cape, then halo, per
+//! user) before the users and the front block (shades, hat, badge) after the
+//! avatar parts and accessories (module `avatar`), so the user range stays
+//! contiguous and each block is one draw command. Glow quads are appended
+//! to the bloom stream after the directory blooms and drawn by the same
+//! command.
+//!
+//! A contributor's own accessories (viewer#182) and the AI decorations share
+//! the avatar without overlapping. Both come with AI-assisted work; the
+//! contributor's choice wins its slot: the AI hat (head) and shades (eyes)
+//! are not drawn while an accessory of their slot shows, so they never
+//! ghost through it (`no-eyewear` takes the eyewear slot and draws
+//! nothing). The halo floats [`HALO_LIFT`] higher over a head
+//! accessory; cape, badge and glow have places of their own. Accessories
+//! follow `hide=avatars`, the AI decorations `hide=decorations`.
 //!
 //! Positions are the anchor rectangles below, as `(u0, v0, u1, v1)`
 //! fractions of the avatar quad (`u` right, `v` down; the avatar art is
@@ -18,8 +28,10 @@
 
 use glam::{Mat4, Vec2, Vec4};
 
+use gource_core::avatar::{Accessory, AccessorySlot};
 use gource_core::view::{DecoKind, SceneView, UserDecor, UserView, project_with};
 
+use crate::avatar;
 use crate::deco_atlas::DecoCell;
 use crate::emit::{bloom_quad, quad4};
 use crate::{BloomVertex, QuadVertex};
@@ -39,6 +51,10 @@ pub(crate) const SHADES_RECT: [f32; 4] = [0.27, 0.24, 0.71, 0.36];
 pub(crate) const HAT_RECT: [f32; 4] = [0.20, -0.14, 0.78, 0.17];
 /// Anchor of the badge, lower right of the body.
 pub(crate) const BADGE_RECT: [f32; 4] = [0.70, 0.68, 0.92, 0.84];
+
+/// How much higher (avatar heights) the halo floats over a head accessory,
+/// so the two never cross.
+pub(crate) const HALO_LIFT: f32 = 0.08;
 
 /// Glow radius in avatar widths, centred on the avatar.
 pub(crate) const GLOW_RADIUS: f32 = 3.0;
@@ -72,6 +88,29 @@ pub(crate) struct DecoCtx<'a> {
     pub world_to_clip: Mat4,
     /// Device pixels per logical pixel.
     pub ui_scale: f32,
+    /// Draw the AI decorations (`!hide_users && !hide_decorations`).
+    pub ai: bool,
+    /// Draw the custom avatar accessories (`!hide_users && !hide_avatars`).
+    pub accessories: bool,
+}
+
+/// How visible `u`'s accessory in `slot` is now: its AI envelope when it
+/// wears one there (and `ctx` draws accessories), else 0.
+pub(crate) fn accessory_visibility(ctx: &DecoCtx, u: &UserView, slot: AccessorySlot) -> f32 {
+    if ctx.accessories && avatar::shown_accessories(u) & Accessory::slot_mask(slot) != 0 {
+        u.avatar.ai.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+/// Whether `u`'s own accessory holds `slot` now (it wears one there, `ctx`
+/// draws accessories and its AI envelope is up): then the AI decoration of
+/// that slot is not drawn at all. The accessory and the decoration rise and
+/// fall with the same envelope, so a cross-fade would show the decoration
+/// as a ghost (at up to a quarter of its alpha) through the accessory.
+pub(crate) fn slot_taken(ctx: &DecoCtx, u: &UserView, slot: AccessorySlot) -> bool {
+    accessory_visibility(ctx, u, slot) > 0.0
 }
 
 /// The avatar quad of `u`: top-left corner and size.
@@ -166,6 +205,18 @@ fn cell_tc(cell: DecoCell) -> [f32; 4] {
     cell.uv()
 }
 
+/// Halo corners, floating up by [`HALO_LIFT`] over a visible head
+/// accessory (and back down as an AI hat fades it out).
+pub(crate) fn halo_corners(ctx: &DecoCtx, u: &UserView) -> [Vec2; 4] {
+    let mut rect = HALO_RECT;
+    let lift = HALO_LIFT * accessory_visibility(ctx, u, AccessorySlot::Head);
+    if lift > 0.0 {
+        rect[1] -= lift;
+        rect[3] -= lift;
+    }
+    scaled(u, corners(u, rect))
+}
+
 /// The back block: per user, the cape, then the halo.
 pub(crate) fn back_block(ctx: &DecoCtx, out: &mut Vec<QuadVertex>) {
     for u in &ctx.view.users {
@@ -182,26 +233,31 @@ pub(crate) fn back_block(ctx: &DecoCtx, out: &mut Vec<QuadVertex>) {
         if d.has(DecoKind::Halo) {
             let c = colour(d, DecoKind::Halo, u.alpha);
             if c.w > 0.0 {
-                let corners = scaled(u, corners(u, HALO_RECT));
-                quad4(out, corners, c, cell_tc(DecoCell::Halo));
+                quad4(out, halo_corners(ctx, u), c, cell_tc(DecoCell::Halo));
             }
         }
     }
 }
 
-/// The front block: per user, the shades, the hat, then the badge.
+/// The front block: per user, the shades, the hat and the badge. The shades
+/// and the hat give way to an accessory of their slot ([`slot_taken`]).
 pub(crate) fn front_block(ctx: &DecoCtx, out: &mut Vec<QuadVertex>) {
     let front = DecoKind::Shades.bit() | DecoKind::Hat.bit() | DecoKind::Badge.bit();
     for u in &ctx.view.users {
         let d = &u.decor;
-        if d.mask & front == 0 {
+        if !ctx.ai || d.mask & front == 0 {
             continue;
         }
-        for (kind, rect, cell) in [
-            (DecoKind::Shades, SHADES_RECT, DecoCell::Shades),
-            (DecoKind::Hat, HAT_RECT, DecoCell::Hat),
+        for (kind, rect, cell, slot) in [
+            (
+                DecoKind::Shades,
+                SHADES_RECT,
+                DecoCell::Shades,
+                AccessorySlot::Eyewear,
+            ),
+            (DecoKind::Hat, HAT_RECT, DecoCell::Hat, AccessorySlot::Head),
         ] {
-            if d.has(kind) {
+            if d.has(kind) && !slot_taken(ctx, u, slot) {
                 let c = colour(d, kind, u.alpha);
                 if c.w > 0.0 {
                     quad4(out, scaled(u, corners(u, rect)), c, cell_tc(cell));

@@ -47,6 +47,13 @@
 //!
 //! PR presentation similarly adds `PKEY`, `PCOV` and `PFLO` only when
 //! populated. Views without rich PR presentation retain their original bytes.
+//!
+//! Avatars add `AVTR` last, only when a user's avatar draws something (a
+//! part or an accessory): the number of such users, then for each of them
+//! its index in `USER` (`u32`), the part bytes, the hair colour (three
+//! bytes), the accessory mask (`u32`) and `ai`, `phase` and `motion`
+//! (`f32`). A custom tint needs no section: it is already the user's
+//! `colour`.
 
 use glam::{Vec2, Vec3, Vec4};
 
@@ -254,6 +261,7 @@ pub fn hash_view(view: &SceneView) -> u64 {
 
     hash_ai(&mut h, view);
     hash_pr(&mut h, view);
+    hash_avatars(&mut h, view);
 
     h.finish()
 }
@@ -312,6 +320,30 @@ fn hash_pr(h: &mut Fnv1a, view: &SceneView) {
     if let Some(flow) = view.hud.pr_flow {
         h.write(b"PFLO");
         h.str(view.str(flow));
+    }
+}
+
+/// The `AVTR` section of [`hash_view`]; writes nothing when no user's
+/// avatar draws anything.
+fn hash_avatars(h: &mut Fnv1a, view: &SceneView) {
+    let drawn = view.users.iter().filter(|u| !u.avatar.is_empty()).count();
+    if drawn == 0 {
+        return;
+    }
+    h.list(b"AVTR", drawn);
+    for (i, user) in view.users.iter().enumerate() {
+        let a = &user.avatar;
+        if a.is_empty() {
+            continue;
+        }
+        h.u32(i as u32);
+        for &p in a.parts.iter().chain(&a.hair) {
+            h.u8(p);
+        }
+        h.u32(a.accessories);
+        h.f32(a.ai);
+        h.f32(a.phase);
+        h.f32(a.motion);
     }
 }
 
@@ -593,6 +625,47 @@ mod tests {
         assert_ne!(row, key);
         let note = changed(|v| v.hud.filter_note = Some(v.push_text("AI commits: only assisted")));
         assert_ne!(note, base);
+    }
+
+    #[test]
+    fn the_avatar_section_extends_version_1_only_when_present() {
+        let base = hash_view(&full_view());
+        assert_eq!(changed(|v| v.users[0].avatar.accessories = 0), base);
+        let crown = changed(|v| v.users[0].avatar.accessories = 1);
+        assert_ne!(crown, base);
+        assert_ne!(changed(|v| v.users[0].avatar.accessories = 2), crown);
+        // parts, hair and the AI envelope count too; a hair colour alone draws nothing
+        let eyes = changed(|v| v.users[0].avatar.parts[1] = 14);
+        assert_ne!(eyes, base);
+        assert_eq!(changed(|v| v.users[0].avatar.hair = [9, 9, 9]), base);
+        assert_ne!(
+            changed(|v| {
+                v.users[0].avatar.parts[1] = 14;
+                v.users[0].avatar.hair = [9, 9, 9];
+            }),
+            eyes
+        );
+        assert_ne!(
+            changed(|v| {
+                v.users[0].avatar.accessories = 1;
+                v.users[0].avatar.ai = 0.5;
+            }),
+            crown
+        );
+        // the hat must not be mistaken for another user's
+        let mut two = full_view();
+        two.users.push(two.users[0]);
+        let first = {
+            let mut v = two.clone();
+            v.users[0].avatar.accessories = 1;
+            hash_view(&v)
+        };
+        let second = {
+            let mut v = two.clone();
+            v.users[1].avatar.accessories = 1;
+            hash_view(&v)
+        };
+        assert_ne!(first, second);
     }
 
     #[test]

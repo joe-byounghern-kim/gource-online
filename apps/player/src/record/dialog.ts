@@ -14,7 +14,8 @@ import { playerHost } from '../host';
 import type { GourceApp } from '@gource-online/viewer';
 import { ApiError, parseWasmError, type WasmError } from '../errors';
 import { formatBytes, formatCount, formatElapsed } from '../format';
-import { HIDE_ELEMENTS } from '@gource-online/viewer/options';
+import { HIDE_ELEMENTS, isDefault } from '@gource-online/viewer/options';
+import { STYLE_HIDE_ELEMENTS, STYLE_OPTIONS, STYLE_PRESETS, stylePreset, styleValue, type StyleChoice, type StylePreset } from '../style-presets';
 import { Recording, type Progress, type RunResult } from './controller';
 import { chooseCandidate, hardwareWords, profileName, type LadderChoice } from './encoder';
 import { loadRecordFactory } from './factory';
@@ -60,11 +61,15 @@ const HIDE_LABELS: Record<string, string> = {
   bloom: 'Bloom',
   root: 'Root directory',
   decorations: 'AI decorations',
+  avatars: 'Custom avatars',
   'pull-requests': 'Pull requests',
 };
 
 /** Hide elements the recording never shows anyway (REC-11). */
 const NOT_OFFERED = new Set(['mouse', 'progress']);
+
+/** Style options (#183) the dialog has a field for. */
+const STYLE_FIELDS = new Set(['seconds-per-day', 'time-scale', 'auto-skip-seconds', 'key', 'hide']);
 
 const WARNINGS: Record<string, string> = {
   long_render: 'The video can be over an hour long; rendering it can take about as long.',
@@ -286,6 +291,10 @@ export class RecordDialog {
     this.opener = document.activeElement;
     this.factory = await loadRecordFactory(this.host.mock);
     this.form = this.initialForm(params);
+    // The form starts from the live view again: a style or preset chosen last time is not in it.
+    this.chosenStyle = '';
+    this.chosenPreset = '';
+    this.currentView = true;
     this.exact = null;
     this.confirmed = false;
     this.result = null;
@@ -844,29 +853,49 @@ export class RecordDialog {
 
   /** The preset chosen in the list: applying it draws the dialog again, and the list must still show it. */
   private chosenPreset = '';
+  /** Or the built-in style chosen there (#183). */
+  private chosenStyle: StyleChoice | '' = '';
+  /** Or the live view's look, which the form starts from ("Current view"). None of the three: a deleted preset's. */
+  private currentView = true;
 
   private presetsBox(): HTMLElement {
     const presets = loadPresets();
     if (!presets.has(this.chosenPreset)) this.chosenPreset = '';
+    // The live view's look, the built-in styles, then the viewer's own presets. An entry's data says what it is, so a
+    // saved preset can have any name.
+    const styles = [{ id: 'default' as StyleChoice, label: 'Default' }, ...STYLE_PRESETS.map((p) => ({ id: p.id as StyleChoice, label: p.label }))];
+    const option = (name: string) => h('option', { value: name, selected: this.chosenStyle === '' && name === this.chosenPreset }, name);
+    let saved = presets.size ? h('optgroup', { label: 'Saved presets' }, ...[...presets.keys()].map(option)) : null;
+    const none = !this.currentView && this.chosenStyle === '' && this.chosenPreset === '';
     const select = h(
       'select.rec-input',
-      { id: 'rec-presets', 'aria-label': 'Saved presets' },
-      h('option', { value: '' }, presets.size ? 'Load a preset…' : 'No saved presets'),
-      ...[...presets.keys()].map((name) => h('option', { value: name }, name)),
+      { id: 'rec-presets', 'aria-label': 'Presets' },
+      // What the list shows once the preset the form came from is deleted: the form keeps its values.
+      h('option', { value: '', disabled: true, hidden: true, selected: none }, 'Choose a preset…'),
+      h('option', { value: '', 'data-current': true, selected: this.currentView }, 'Current view'),
+      h('optgroup', { label: 'Built-in styles' }, ...styles.map((s) => h('option', { value: `style:${s.id}`, 'data-style': s.id, selected: s.id === this.chosenStyle }, s.label))),
+      saved,
     );
-    select.value = this.chosenPreset;
     const del = h('button.btn.btn-small', { type: 'button', disabled: this.chosenPreset === '' }, 'Delete');
     select.addEventListener('change', () => {
-      this.chosenPreset = select.value;
-      del.disabled = select.value === '';
-      const values = presets.get(select.value);
-      if (values) this.applyValues(values, false);
+      const chosen = select.selectedOptions[0];
+      const style = chosen?.dataset.style as StyleChoice | undefined;
+      this.currentView = chosen?.dataset.current !== undefined;
+      this.chosenStyle = style ?? '';
+      this.chosenPreset = style || this.currentView ? '' : chosen?.value ?? '';
+      del.disabled = this.chosenPreset === '';
+      if (style) this.applyStyle(stylePreset(style));
+      else if (this.currentView) this.applyCurrentView();
+      else {
+        const values = presets.get(this.chosenPreset);
+        if (values) this.applyValues(values, false);
+      }
     });
     // Writes start from storage, not from the list shown: another tab or a
     // sign-out (F2 clears localStorage, PR-22) may have changed it since.
     del.addEventListener('click', () => {
       const stored = loadPresets();
-      stored.delete(select.value);
+      stored.delete(this.chosenPreset);
       savePresets(stored);
       this.chosenPreset = '';
       this.showConfig();
@@ -882,10 +911,13 @@ export class RecordDialog {
       }
       const values = this.presetValues();
       const stored = loadPresets();
+      const known = presets.has(n);
       stored.set(n, values);
       presets.set(n, values);
       status.textContent = savePresets(stored) ? `Saved "${n}".` : 'This browser does not allow saving presets.';
-      select.append(h('option', { value: n }, n));
+      if (known) return;
+      if (!saved) select.append((saved = h('optgroup', { label: 'Saved presets' })));
+      saved.append(option(n));
     });
     const file = h('input', { type: 'file', accept: '.json,application/json', hidden: true });
     file.addEventListener('change', () => {
@@ -972,10 +1004,68 @@ export class RecordDialog {
       if (v) f.range = 'dates';
     });
     if (values['record-tail-seconds'] === '-1' && f.ends !== 'loop') f.ends = 'until-left';
+    // The Gource options the dialog has no field for. A recipe's replace the dialog's. A saved preset sets the look:
+    // its style options (a built-in style's, when it was saved after one) replace those set before it, a built-in
+    // style's included, and the live view's show where it has none. Anything else it holds belongs to a run (a
+    // stop position, filters) and stays out.
     if (supplied) {
       f.extra = { 'record-ui-scale': f.extra['record-ui-scale'] ?? 'auto', 'record-format': f.extra['record-format'] ?? 'mp4' };
       for (const [k, v] of Object.entries(values)) if (!known.has(k) && !k.startsWith('record-')) f.extra[k] = v;
+    } else {
+      this.clearStyleExtras();
+      for (const [k, v] of Object.entries(values)) if (!known.has(k) && STYLE_OPTIONS.includes(k)) f.extra[k] = v;
     }
+    this.exact = null;
+    this.showConfig();
+    this.schedulePlan(0);
+  }
+
+  /** Drops the style options the dialog has no field for, so the live view's show again. */
+  private clearStyleExtras(): void {
+    for (const name of STYLE_OPTIONS) if (!STYLE_FIELDS.has(name)) delete this.form.extra[name];
+  }
+
+  /**
+   * "Current view": the recording's look is the live view's again, after a built-in style or a saved preset. The
+   * recording's own settings (size, frame rate, quality, range, end) stay as they are.
+   */
+  private applyCurrentView(): void {
+    const f = this.form;
+    f.spd = this.live_('seconds-per-day') || '10';
+    f.timeScale = this.live_('time-scale') || '1';
+    f.autoSkip = this.live_('auto-skip-seconds') || '3';
+    f.key = this.live_('key') === 'true';
+    f.hidden = new Set(this.live_('hide').split(',').filter((s) => s !== '' && !NOT_OFFERED.has(s)));
+    this.clearStyleExtras();
+    this.confirmed = false;
+    this.exact = null;
+    this.showConfig();
+    this.schedulePlan(0);
+  }
+
+  /**
+   * A built-in style (#183; null: Gource's defaults): every style option of the recording takes the style's value, as
+   * the panel sets them in the live view. The fields show theirs, the others go with the request. Mouse and progress
+   * are never recorded (REC-11); every hide element a style does not set keeps its choice.
+   */
+  private applyStyle(preset: StylePreset | null): void {
+    const f = this.form;
+    const value = (name: string) => styleValue(preset, name);
+    f.spd = value('seconds-per-day');
+    f.timeScale = value('time-scale');
+    f.autoSkip = value('auto-skip-seconds');
+    f.key = value('key') === 'true';
+    const style = new Set<string>(STYLE_HIDE_ELEMENTS);
+    f.hidden = new Set([
+      ...[...f.hidden].filter((e) => !style.has(e)),
+      ...value('hide').split(',').filter((e) => e !== '' && !NOT_OFFERED.has(e)),
+    ]);
+    for (const name of STYLE_OPTIONS) {
+      if (STYLE_FIELDS.has(name)) continue;
+      // At its default the font scale is Gource's automatic one, which only an empty value brings back.
+      f.extra[name] = name === 'font-scale' && isDefault(name, value(name)) ? '' : value(name);
+    }
+    this.confirmed = false;
     this.exact = null;
     this.showConfig();
     this.schedulePlan(0);
@@ -1011,6 +1101,10 @@ export class RecordDialog {
     const sameSource = !source?.path || source.path === this.host.source.path;
     this.recipeNote = `Loaded the recipe ${file.name}.` + (sameSource ? '' : ` It was made for ${source!.path}.`);
     if (recipe['build'] && recipe['build'] !== BUILD) this.recipeNote += ` Made with build ${String(recipe['build'])}; frames can differ.`;
+    // The form is the recipe's now: the list names none of its entries.
+    this.currentView = false;
+    this.chosenStyle = '';
+    this.chosenPreset = '';
     this.applyValues(values, true);
   }
 

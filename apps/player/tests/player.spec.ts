@@ -6,15 +6,28 @@
 
 import { expect, test } from '@playwright/test';
 import { readFileSync } from 'node:fs';
-import { embed, expectState, fragment, got, gotEvents, gotTypes, handOver, mockCalls, openPlayer, startOrigins, type Origins, type Request } from './servers';
+import { embed, expectState, fragment, got, gotAllTypes, gotEvents, gotTypes, handOver, mockCalls, openPlayer, startOrigins, type Origins, type Part, type Request } from './servers';
 
 let o: Origins;
 let requests: Request[];
 let stop: () => Promise<void>;
-test.beforeAll(async () => ({ origins: o, requests, stop } = await startOrigins()));
+let releaseAvatars: () => void;
+let closedEarly: string[];
+let dropLogs: (complete: boolean) => void;
+test.beforeAll(async () => ({ origins: o, requests, releaseAvatars, closedEarly, dropLogs, stop } = await startOrigins()));
 test.afterAll(async () => stop());
 
 const reads = (path: string) => requests.filter((r) => r.path === path);
+
+/**
+ * Installs the fake clock and stops it: no timer fires unless the spec runs the clock. A start that needs no time
+ * (no 1 s notice, no 4 s limit) then shows as `playing` however loaded the machine is, and one that needs time never
+ * comes. (An installed clock that is not paused runs at the real pace.)
+ */
+async function stopClock(context: import('@playwright/test').BrowserContext): Promise<void> {
+  await context.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+  await context.clock.pauseAt(new Date('2026-01-01T00:00:01Z'));
+}
 
 test.describe('standalone, by URL', () => {
   test('plays a public log with its title and options; the fetch sends no cookie and no referrer', async ({ page, context }) => {
@@ -164,7 +177,7 @@ test.describe('by postMessage', () => {
     }, { log: '1704067200|Frame|A|/frame\n', origin: o.player });
     await handOver(page, o.player, { id: 'after-frame' });
     await expect.poll(() => gotTypes(page)).toEqual(['ready', 'ack']);
-    expect((await got(page))[1]).toMatchObject({ id: 'after-frame' });
+    expect((await got(page)).filter((m) => m.type !== 'event').at(-1)).toMatchObject({ type: 'ack', id: 'after-frame' });
     await expectState(opened, 'playing');
     await expect(opened.locator('[data-stat="commits"]')).toContainText('/ 3 commits');
   });
@@ -258,7 +271,7 @@ test.describe('by postMessage', () => {
     await handOver(page, o.player, { parts: ['begin'] });
     await opened.locator('.player-file-input').setInputFiles({ name: 'mine.log', mimeType: 'text/plain', buffer: Buffer.from('1704067200|Me|A|/x\n') });
     await expect.poll(() => gotTypes(page)).toEqual(['ready', 'error:cancelled']);
-    expect((await got(page))[1]).toMatchObject({ id: 'handoff-1' });
+    expect((await got(page)).filter((m) => m.type !== 'event').at(-1)).toMatchObject({ type: 'error', id: 'handoff-1' });
     await expect(opened.locator('.viewer-name')).toHaveText('mine.log');
     expect(await opened.evaluate(() => window.opener)).toBeNull();
     // The rest of the cancelled handoff changes nothing.
@@ -284,6 +297,360 @@ test.describe('by postMessage', () => {
     await opened.getByRole('button', { name: 'Open another log' }).click();
     await expectState(opened, 'idle');
     expect(await got(page)).toEqual([]);
+  });
+});
+
+test.describe('supplemental avatar data', () => {
+  const avatarCalls = async (page: import('@playwright/test').Page) => (await mockCalls(page)).filter((c) => c.startsWith('set_avatar('));
+  const ALICE = 'set_avatar(Alice,v:2,tint:3366cc,acc:crown,top:curly)';
+
+  test('the player announces the avatars feature before each ready, to the senders only', async ({ page }) => {
+    await page.goto(`${o.sender}/page.html`);
+    await embed(page, `${o.player}/?mock=1`);
+    await expect.poll(() => gotAllTypes(page)).toEqual(['features', 'ready']);
+    expect((await got(page))[0]).toMatchObject({ origin: o.player, fromPlayer: true, features: ['avatars'] });
+  });
+
+  test('data sent with the log is applied before the first frame, and the log plays at once', async ({ page }) => {
+    await page.goto(`${o.sender}/page.html`);
+    const opened = await openPlayer(page, `${o.player}/?mock=1`);
+    await expect.poll(() => gotTypes(page)).toEqual(['ready']);
+    await handOver(page, o.player, { parts: ['begin', 'avatars-pending', 'chunk', 'avatars', 'end'] });
+    await expectState(opened, 'playing');
+    // Bob's spec is a newer version: the engine's parser drops it, as it would on a log line.
+    expect(await avatarCalls(opened)).toEqual([ALICE, 'set_avatar(Bob,v:9,laser:on)']);
+    const calls = await mockCalls(opened);
+    expect(calls.indexOf(ALICE)).toBeGreaterThan(calls.indexOf('begin_log()'));
+    expect(calls.indexOf(ALICE)).toBeLessThan(calls.findIndex((c) => c.startsWith('frame(')) >>> 0);
+    await expect(opened.locator('.player-avatars')).toHaveAttribute('data-shown', 'false');
+  });
+
+  test('data that follows the log is waited for, then applied; the handoff still says ack at once', async ({ page, context }) => {
+    await context.clock.install();
+    await page.goto(`${o.sender}/page.html`);
+    const opened = await openPlayer(page, `${o.player}/?mock=1`);
+    await expect.poll(() => gotTypes(page)).toEqual(['ready']);
+    await handOver(page, o.player, { parts: ['begin', 'avatars-pending', 'chunk', 'end'] });
+    await expect.poll(() => gotTypes(page)).toEqual(['ready', 'ack']);
+    await opened.clock.runFor(500);
+    await expectState(opened, 'loading');
+    expect(await avatarCalls(opened)).toEqual([]);
+    await handOver(page, o.player, { parts: ['avatars'] });
+    await expectState(opened, 'playing');
+    expect(await avatarCalls(opened)).toContain(ALICE);
+  });
+
+  test('after 1 s a reserved slot offers to start without avatars; after 4 s it starts anyway; later data is ignored', async ({ page, context }) => {
+    await context.clock.install();
+    await page.goto(`${o.sender}/page.html`);
+    const opened = await openPlayer(page, `${o.player}/?mock=1`);
+    await expect.poll(() => gotTypes(page)).toEqual(['ready']);
+    await handOver(page, o.player, { parts: ['begin', 'avatars-pending', 'chunk', 'end'] });
+    await expectState(opened, 'loading');
+    const slot = opened.locator('.player-avatars');
+    const before = await slot.boundingBox();
+    const banner = await opened.locator('.player-bar').boundingBox();
+    await expect(slot).toHaveAttribute('data-shown', 'false');
+    await expect(slot).toBeHidden();
+    await opened.clock.runFor(1_100);
+    await expect(slot).toHaveAttribute('data-shown', 'true');
+    await expect(slot).toContainText('Loading avatars…');
+    await expect(opened.getByRole('button', { name: 'Start without avatars' })).toBeVisible();
+    // No layout shift: the slot had its place before it showed.
+    expect(await slot.boundingBox()).toEqual(before);
+    expect(await opened.locator('.player-bar').boundingBox()).toEqual(banner);
+    await opened.clock.runFor(3_000);
+    await expectState(opened, 'playing');
+    await handOver(page, o.player, { parts: ['avatars'] });
+    await opened.clock.runFor(500);
+    expect(await avatarCalls(opened)).toEqual([]);
+  });
+
+  test('"Start without avatars" starts at once and drops the data', async ({ page }) => {
+    await page.goto(`${o.sender}/page.html`);
+    await embed(page, `${o.player}/?mock=1`);
+    const frame = page.frameLocator('iframe.player');
+    await expect.poll(() => gotTypes(page)).toEqual(['ready']);
+    await handOver(page, o.player, { parts: ['begin', 'avatars-pending', 'chunk', 'end'] });
+    await frame.getByRole('button', { name: 'Start without avatars' }).click();
+    await expect(frame.locator('main.player')).toHaveAttribute('data-state', 'playing');
+    await handOver(page, o.player, { parts: ['avatars'] });
+    await page.waitForTimeout(300);
+    const calls = await page.frames()[1]!.evaluate(() => window.__gourceMock?.calls.map((c) => c.method) ?? []);
+    expect(calls).not.toContain('set_avatar');
+  });
+
+  test('bad avatar data never fails the log: undeclared it is ignored, repeated it is none', async ({ page }) => {
+    for (const parts of [['begin', 'avatars', 'chunk', 'end'], ['begin', 'avatars-pending', 'avatars', 'avatars', 'chunk', 'end']] as Part[][]) {
+      await page.goto(`${o.sender}/page.html`);
+      const opened = await openPlayer(page, `${o.player}/?mock=1`);
+      await expect.poll(() => gotTypes(page)).toEqual(['ready']);
+      await handOver(page, o.player, { parts });
+      await expect.poll(() => gotTypes(page)).toEqual(['ready', 'ack']);
+      // It plays at once, without waiting for avatar data, and with none.
+      await expectState(opened, 'playing');
+      expect(await avatarCalls(opened), parts.join(',')).toEqual([]);
+      await opened.close();
+    }
+  });
+});
+
+test.describe('avatar data by link', () => {
+  const avatarCalls = async (page: import('@playwright/test').Page) => (await mockCalls(page)).filter((c) => c.startsWith('set_avatar('));
+  const ALICE = 'set_avatar(Alice,v:2,tint:3366cc,acc:crown,top:curly)';
+  const linkOf = (page: import('@playwright/test').Page) => new URLSearchParams(new URL(page.url()).hash.slice(1));
+
+  test('the link\'s avatar data is fetched beside the log, without cookies or referrer, and applied before the first frame', async ({ page, context }) => {
+    await context.addCookies([{ name: 'session', value: 'secret', domain: '127.0.0.1', path: '/' }]);
+    await page.goto(`${o.player}/?mock=1&keep-referrer=1${fragment({ src: `${o.logs}/by-link-a.log`, avatars: `${o.logs}/avatars/ok.json`, title: 'Linked' })}`);
+    await expectState(page, 'playing');
+    expect(await avatarCalls(page)).toEqual([ALICE, 'set_avatar(Bob,v:9,laser:on)']);
+    const calls = await mockCalls(page);
+    expect(calls.indexOf(ALICE)).toBeGreaterThan(calls.indexOf('begin_log()'));
+    expect(calls.indexOf(ALICE)).toBeLessThan(calls.findIndex((c) => c.startsWith('frame(')) >>> 0);
+    const fetched = reads('logs:/avatars/ok.json');
+    expect(fetched).toHaveLength(1);
+    expect(fetched[0]).toMatchObject({ cookie: undefined, referer: undefined });
+    await expect(page.locator('.player-avatars')).toHaveAttribute('data-shown', 'false');
+  });
+
+  test('the link the player keeps and shares carries the avatar data on, and a reload shows the same avatars', async ({ page }) => {
+    const before = reads('logs:/avatars/ok.json').length;
+    await page.goto(`${o.player}/?mock=1${fragment({ src: `${o.logs}/by-link-b.log`, avatars: `${o.logs}/avatars/ok.json` })}`);
+    await expectState(page, 'playing');
+    await page.locator('select.speed').selectOption('1');
+    await expect.poll(() => linkOf(page).get('o.seconds-per-day')).toBe('1');
+    expect(linkOf(page).get('avatars')).toBe(`${o.logs}/avatars/ok.json`);
+    expect(linkOf(page).get('src')).toBe(`${o.logs}/by-link-b.log`);
+    await page.reload();
+    await expectState(page, 'playing');
+    expect(await avatarCalls(page)).toContain(ALICE);
+    expect(await mockCalls(page)).toContain('set_option(seconds-per-day,1)');
+    expect(reads('logs:/avatars/ok.json').length - before).toBe(2);
+  });
+
+  test('avatar data from an origin the log could not come from is never fetched; the log plays without it', async ({ page }) => {
+    for (const avatars of [`${o.hostile}/avatars/ok.json`, 'data:application/json,{"avatars":[]}', `${o.logs}/avatars/ok.json#x`]) {
+      await page.goto(`${o.player}/?mock=1${fragment({ src: `${o.logs}/by-link-c.log`, avatars })}`);
+      await expectState(page, 'playing');
+      await expect(page.locator('.player-banner')).toBeHidden();
+      expect(await avatarCalls(page), avatars).toEqual([]);
+      // Its link leaves the refused URL out.
+      await page.locator('select.speed').selectOption('1');
+      await expect.poll(() => linkOf(page).get('o.seconds-per-day')).toBe('1');
+      expect(linkOf(page).has('avatars')).toBe(false);
+      await page.goto('about:blank');
+    }
+    expect(requests.filter((r) => r.path.startsWith('hostile:'))).toHaveLength(0);
+  });
+
+  test('any failure is no avatar data: the log plays at once without it', async ({ page, context }) => {
+    await context.clock.install();
+    for (const path of ['/no-cors/avatars.json', '/avatars/text.json', '/avatars/missing.json', '/avatars/extra-key.json', '/avatars/bad-pair.json',
+      '/avatars/not-json.json', '/avatars/not-utf8.json', '/avatars/too-big.json', '/avatars/redirect.json', '/avatars/nothing-here.json']) {
+      await page.goto(`${o.player}/?mock=1${fragment({ src: `${o.logs}/by-link-d.log`, avatars: `${o.logs}${path}` })}`);
+      // No clock time passes: it starts as soon as the failure is known, not at the 4 s limit.
+      await expectState(page, 'playing');
+      expect(await avatarCalls(page), path).toEqual([]);
+      expect(reads(`logs:${path}`).length, path).toBeGreaterThan(0);
+      await page.goto('about:blank');
+    }
+  });
+
+  test('avatar data over 4 MiB by its Content-Length is not read: the log plays at once without it', async ({ page, context }) => {
+    await stopClock(context);
+    // The answer says 5 MiB, sends a real pair and holds the rest: only the declared length can end the wait.
+    await page.goto(`${o.player}/?mock=1${fragment({ src: `${o.logs}/by-link-cap-a.log`, avatars: `${o.logs}/avatars/declared-1.json` })}`);
+    await expectState(page, 'playing');
+    expect(await avatarCalls(page)).toEqual([]);
+    await expect.poll(() => closedEarly).toContain('/avatars/declared-1.json');
+  });
+
+  test('avatar data without a Content-Length is read only up to 4 MiB: the player closes the connection and plays without it', async ({ page, context }) => {
+    await stopClock(context);
+    // A real pair, then spaces for as long as the player reads: only the count of bytes read can end the wait.
+    await page.goto(`${o.player}/?mock=1${fragment({ src: `${o.logs}/by-link-cap-b.log`, avatars: `${o.logs}/avatars/endless-1.json` })}`);
+    await expectState(page, 'playing');
+    expect(await avatarCalls(page)).toEqual([]);
+    await expect.poll(() => closedEarly).toContain('/avatars/endless-1.json');
+  });
+
+  test('slow avatar data: "Loading avatars…" after 1 s, a start without it at 4 s, and later data ignored', async ({ page, context }) => {
+    await context.clock.install();
+    await page.goto(`${o.player}/?mock=1${fragment({ src: `${o.logs}/by-link-e.log`, avatars: `${o.logs}/avatars/held-1.json` })}`);
+    await expect.poll(() => reads('logs:/avatars/held-1.json').length).toBe(1);
+    await expectState(page, 'loading');
+    const slot = page.locator('.player-avatars');
+    const before = await slot.boundingBox();
+    await expect(slot).toBeHidden();
+    await page.clock.runFor(1_100);
+    await expect(slot).toHaveAttribute('data-shown', 'true');
+    await expect(slot).toContainText('Loading avatars…');
+    await expect(page.getByRole('button', { name: 'Start without avatars' })).toBeVisible();
+    expect(await slot.boundingBox()).toEqual(before);
+    await page.clock.runFor(3_000);
+    await expectState(page, 'playing');
+    releaseAvatars();
+    await page.clock.runFor(500);
+    expect(await avatarCalls(page)).toEqual([]);
+  });
+
+  test('slow avatar data that comes within the wait is applied; "Start without avatars" starts at once without it', async ({ page, context }) => {
+    await context.clock.install();
+    await page.goto(`${o.player}/?mock=1${fragment({ src: `${o.logs}/by-link-f.log`, avatars: `${o.logs}/avatars/held-2.json` })}`);
+    await expect.poll(() => reads('logs:/avatars/held-2.json').length).toBe(1);
+    await page.clock.runFor(1_500);
+    await expectState(page, 'loading');
+    releaseAvatars();
+    await expectState(page, 'playing');
+    expect(await avatarCalls(page)).toContain(ALICE);
+
+    await page.goto('about:blank');
+    await page.goto(`${o.player}/?mock=1${fragment({ src: `${o.logs}/by-link-g.log`, avatars: `${o.logs}/avatars/held-3.json` })}`);
+    await expect.poll(() => reads('logs:/avatars/held-3.json').length).toBe(1);
+    await page.clock.runFor(1_100);
+    await page.getByRole('button', { name: 'Start without avatars' }).click();
+    await expectState(page, 'playing');
+    releaseAvatars();
+    await page.clock.runFor(500);
+    expect(await avatarCalls(page)).toEqual([]);
+  });
+});
+
+test.describe('avatar data with avatars hidden', () => {
+  test('a link with hide=avatars does not fetch its avatar data and plays at once', async ({ page, context }) => {
+    await stopClock(context);
+    await page.goto(`${o.player}/?mock=1${fragment({ src: `${o.logs}/hidden-a.log`, avatars: `${o.logs}/avatars/held-hidden.json`, 'o.hide': 'avatars' })}`);
+    await expectState(page, 'playing');
+    expect(reads('logs:/avatars/held-hidden.json')).toHaveLength(0);
+    expect((await mockCalls(page)).filter((c) => c.startsWith('set_avatar('))).toEqual([]);
+    // The link still carries the data on, for a view that shows avatars.
+    expect(new URLSearchParams(new URL(page.url()).hash.slice(1)).get('avatars')).toBe(`${o.logs}/avatars/held-hidden.json`);
+  });
+
+  test('a handed-over log with hide=avatars does not wait for the avatar data its sender declared', async ({ page, context }) => {
+    await page.goto(`${o.sender}/page.html`);
+    const opened = await openPlayer(page, `${o.player}/?mock=1`);
+    await stopClock(context);
+    await expect.poll(() => gotTypes(page)).toEqual(['ready']);
+    await handOver(page, o.player, { parts: ['begin', 'avatars-pending', 'chunk', 'end'], options: { hide: 'avatars' } });
+    await expectState(opened, 'playing');
+    await expect(opened.locator('.player-avatars')).toHaveAttribute('data-shown', 'false');
+    await handOver(page, o.player, { parts: ['avatars'] });
+    expect((await mockCalls(opened)).filter((c) => c.startsWith('set_avatar('))).toEqual([]);
+  });
+});
+
+test.describe('avatar data and a retry', () => {
+  test('a retry after "Start without avatars" starts at once, without fetching or waiting again', async ({ page, context }) => {
+    // The clock stands still, so the retry can only play if it does not wait at all (however loaded the machine).
+    await stopClock(context);
+    await page.goto(`${o.player}/?mock=1${fragment({ src: `${o.logs}/dropping-retry.log`, avatars: `${o.logs}/avatars/held-retry.json` })}`);
+    await expect.poll(() => reads('logs:/avatars/held-retry.json').length).toBe(1);
+    // The notice comes 1 s after the log can play: step the clock until it shows (well before the 4 s limit).
+    await expect.poll(async () => {
+      await page.clock.runFor(100);
+      return page.locator('.player-avatars').getAttribute('data-shown');
+    }, { intervals: [50], timeout: 20_000 }).toBe('true');
+    await expect(page.getByRole('button', { name: 'Start without avatars' })).toBeVisible();
+    await page.getByRole('button', { name: 'Start without avatars' }).click();
+    await expectState(page, 'playing');
+    // The log stops loading part-way; its retry loads it whole.
+    dropLogs(true);
+    await expect(page.locator('.history-incomplete')).toContainText('History incomplete');
+    await page.locator('.history-incomplete').getByRole('button', { name: 'Retry' }).click();
+    // At once: no second 1 s notice, no 4 s limit.
+    await expectState(page, 'playing');
+    await expect(page.locator('.player-avatars')).toHaveAttribute('data-shown', 'false');
+    // The rest of the run needs time to pass.
+    await page.clock.resume();
+    await expect(page.locator('.history-incomplete')).toBeHidden();
+    await expect(page.locator('.seek')).toBeEnabled();
+    await expect(page.locator('.player-avatars')).toHaveAttribute('data-shown', 'false');
+    expect(reads('logs:/dropping-retry.log')).toHaveLength(2);
+    expect(reads('logs:/avatars/held-retry.json')).toHaveLength(1);
+    dropLogs(false);
+  });
+});
+
+test.describe('avatar files and preview', () => {
+  test('another origin reads the catalogue and the part images, and nothing else of the player', async ({ page }) => {
+    await page.goto(`${o.sender}/page.html`);
+    const result = await page.evaluate(async (player) => {
+      const catalogue = await (await fetch(`${player}/avatars/catalogue.json`, { credentials: 'omit' })).json();
+      const crown = catalogue.items.find((i: { id: string }) => i.id === 'crown');
+      const image = await fetch(`${player}/avatars/${crown.image}`);
+      const base = await fetch(`${player}/avatars/${catalogue.avatar.image}`);
+      let page = 'readable';
+      try { await fetch(`${player}/index.html`); } catch { page = 'blocked'; }
+      // As a CSS mask, the way a static render draws a part: needs CORS and the cross-origin resource policy.
+      const masked = await new Promise<boolean>((done) => {
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.onload = () => done(img.naturalWidth > 0);
+        img.onerror = () => done(false);
+        img.src = `${player}/avatars/${crown.image}`;
+      });
+      return { revision: catalogue.revision, type: image.headers.get('content-type'), ok: image.ok && base.ok, page, masked };
+    }, o.player);
+    expect(result).toEqual({ revision: 1, type: 'image/png', ok: true, page: 'blocked', masked: true });
+    const headers = (await page.request.get(`${o.player}/avatars/parts/head/crown.png`)).headers();
+    expect([headers['cross-origin-resource-policy'], headers['access-control-allow-origin']]).toEqual(['cross-origin', '*']);
+    expect((await page.request.get(`${o.player}/index.html`)).headers()['cross-origin-resource-policy']).toBe('same-origin');
+  });
+
+  test('the preview takes its spec from the fragment, then live updates with seq from an allowed sender only', async ({ page }) => {
+    await page.goto(`${o.sender}/page.html`);
+    await embed(page, `${o.player}/?avatar-preview&mock=1#${new URLSearchParams({ spec: 'v:2,acc:crown', name: 'Jane', view: 'ai' })}`);
+    await expect.poll(() => gotAllTypes(page)).toEqual(['avatar-preview-ready']);
+    const frame = page.frames().find((f) => f.url().startsWith(o.player))!;
+    await expect.poll(() => frame.evaluate(() => document.documentElement.dataset.preview)).toBe('ok');
+    const calls = () => frame.evaluate(() => window.__gourceMock!.calls.map((c) => `${c.method}(${c.args.join(',')})`));
+    expect(await calls()).toEqual(expect.arrayContaining(['preview.set_view(ai)', 'preview.set_spec(v:2,acc:crown,Jane)']));
+    // No handoff in this mode: no features, no ready.
+    expect(await gotAllTypes(page)).not.toContain('ready');
+    const answers = await page.evaluate(async (origin) => {
+      const w = document.querySelector<HTMLIFrameElement>('iframe.player')!.contentWindow!;
+      const replies: unknown[] = [];
+      addEventListener('message', (e) => { if (e.data?.type === 'avatar-preview-state') replies.push(e.data); });
+      w.postMessage({ protocol: 'gource-player', version: 1, type: 'avatar-preview', seq: 7, spec: 'v:2,acc:crown+glasses+laser,top:curly', name: 'Jane', view: 'both', background: '102030' }, origin);
+      await new Promise((r) => setTimeout(r, 300));
+      return replies;
+    }, o.player);
+    expect(answers).toEqual([{ protocol: 'gource-player', version: 1, type: 'avatar-preview-state', seq: 7, ok: true, applied: 'v:2,acc:crown+glasses,top:curly', dropped: ['laser'] }]);
+    expect(await calls()).toEqual(expect.arrayContaining(['preview.set_option(background-colour,102030)', 'preview.set_view(both)']));
+  });
+
+  test('the preview draws once a frame while the glow pulses, and not at all while nothing moves', async ({ page }) => {
+    /** Frames the page painted and preview draws in 600 ms. */
+    const measure = () => page.evaluate(async () => {
+      const draws = () => window.__gourceMock!.calls.filter((c) => c.method === 'preview.draw').length;
+      const before = draws();
+      let frames = 0;
+      const count = () => { frames++; requestAnimationFrame(count); };
+      requestAnimationFrame(count);
+      await new Promise((r) => setTimeout(r, 600));
+      return { frames, draws: draws() - before };
+    });
+    await page.goto(`${o.player}/?avatar-preview&mock=1#${new URLSearchParams({ spec: 'v:2,acc:crown', name: 'Jane', view: 'ai' })}`);
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.preview)).toBe('ok');
+    const pulsing = await measure();
+    expect(pulsing.draws).toBeGreaterThan(0);
+    expect(pulsing.draws).toBeLessThanOrEqual(pulsing.frames + 1);
+    // Live updates while the glow pulses join the chain that runs instead of starting another.
+    for (const spec of ['v:2,acc:crown+glasses', 'v:2,acc:wizard-hat', 'v:2,acc:crown,top:curly']) {
+      await page.evaluate((hash) => { window.location.hash = hash; }, `#${new URLSearchParams({ spec, name: 'Jane', view: 'ai' })}`);
+      await expect.poll(() => mockCalls(page)).toContain(`preview.set_spec(${spec},Jane)`);
+    }
+    const updated = await measure();
+    expect(updated.draws).toBeGreaterThan(0);
+    expect(updated.draws).toBeLessThanOrEqual(updated.frames + 1);
+    for (const still of [{ spec: 'v:2,acc:crown', view: 'base' }, { spec: 'v:2,top:curly', view: 'ai' }]) {
+      await page.goto(`${o.player}/?avatar-preview&mock=1#${new URLSearchParams({ ...still, name: 'Jane' })}`);
+      await expect.poll(() => page.evaluate(() => document.documentElement.dataset.preview)).toBe('ok');
+      await page.waitForTimeout(100);
+      expect((await measure()).draws, JSON.stringify(still)).toBe(0);
+    }
   });
 });
 

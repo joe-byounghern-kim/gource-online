@@ -16,6 +16,30 @@ export const PLAYER_MIN_CHUNK_BYTES = 64 * 1024;
 export const PLAYER_MAX_CHUNK_BYTES = 4 * 1024 * 1024;
 /** From the player's `ready` to the sender's `end`; the player gives up after it. */
 export const PLAYER_HANDOFF_TIMEOUT_MS = 60_000;
+/**
+ * What this player understands beyond the base handoff, announced in `features` before `ready`. `avatars`: the
+ * supplemental avatar data (`avatars-pending`, `avatars`) that may follow a log handed over by `postMessage`.
+ */
+export const PLAYER_FEATURES: readonly PlayerFeature[] = Object.freeze(['avatars'] as const);
+export type PlayerFeature = 'avatars';
+/** Most `[name, spec]` pairs in one `avatars` message: the engine's cap on names with a custom avatar. */
+export const PLAYER_MAX_AVATAR_ENTRIES = 4096;
+/** Longest author name in an `avatars` message, in UTF-16 units. */
+export const PLAYER_MAX_AVATAR_NAME = 256;
+/** Longest spec in an `avatars` message, in bytes (the `avatar` meta value's limit). */
+export const PLAYER_MAX_AVATAR_SPEC = 192;
+/**
+ * How long the player waits, from the moment the log can play, for supplemental avatar data the sender declared
+ * before it offers to start without it, and before it starts without it.
+ */
+export const PLAYER_AVATARS_NOTICE_MS = 1000;
+export const PLAYER_AVATARS_LIMIT_MS = 4000;
+/**
+ * The largest avatar data document the player reads from a link's `avatars` URL, in bytes: every list within the
+ * protocol's limits fits when `JSON.stringify` writes it (4096 pairs of a 256-unit name, at most 768 bytes of UTF-8,
+ * and a 192-byte spec).
+ */
+export const PLAYER_MAX_AVATAR_DATA_BYTES = 4 * 1024 * 1024;
 /** The longest fragment `playerUrl` builds and `parsePlayerFragment` reads. */
 export const PLAYER_MAX_FRAGMENT = 16384;
 /**
@@ -34,6 +58,9 @@ const HANDOFF_ID = /^[A-Za-z0-9_-]{8,64}$/;
 /** C0 and C1 controls and bidirectional overrides: a title is shown as text, never reordered. */
 const UNSAFE_TEXT = /[\u0000-\u001f\u007f-\u009f‪-‮⁦-⁩]/;
 
+/** One author's custom avatar in an `avatars` message: the log's author name, and the text form of an `avatar` meta value. */
+export type PlayerAvatarEntry = readonly [name: string, spec: string];
+
 /** Gource option values by option name, applied before playback starts. */
 export type PlayerOptions = Readonly<Record<string, string>>;
 
@@ -42,6 +69,11 @@ export interface PlayerUrlHandoff {
   src: string;
   title?: string;
   options: PlayerOptions;
+  /**
+   * The URL of the log's supplemental avatar data (`parsePlayerAvatarData`), fetched beside the log under the same
+   * rules as `src`. `parsePlayerFragment` leaves out one that `src` would refuse, so the log plays without avatars.
+   */
+  avatars?: string;
 }
 
 /** `cancelled`: the player gave up waiting, because the person opened another log. */
@@ -65,7 +97,45 @@ export type PlayerMessage = Envelope & (
    * own policy, or ignore it.
    */
   | { type: 'event'; event: AnalyticsEvent; props: Readonly<Record<string, PropValue>> }
+  /**
+   * Player to sender, just before `ready`: the features of `PLAYER_FEATURES` this player has. An old player sends
+   * none, so a sender sends the messages of a feature only to a player that announced it.
+   */
+  | { type: 'features'; features: readonly PlayerFeature[] }
+  /**
+   * Sender to player, between `begin` and `end` of log `id`, at most once: supplemental avatar data for this log
+   * follows in one `avatars` message. Only to a player that announced the `avatars` feature. Avatar data never fails
+   * the log: a declaration out of place is ignored, and a second one makes the data none.
+   */
+  | { type: 'avatars-pending'; id: string }
+  /**
+   * Sender to player, once, after `avatars-pending` (before or after `end`): each author's custom avatar by author
+   * name, applied as an `avatar` meta value on that author's log lines would be, and in place of any the log gives
+   * that name. An empty list: there is none. The first pair of a name wins. A malformed, repeated or undeclared
+   * list never fails the log: after a declaration it makes the data none, without one it is ignored.
+   */
+  | { type: 'avatars'; id: string; avatars: readonly PlayerAvatarEntry[] }
+  /**
+   * The avatar preview (`?avatar-preview`, viewer#182). Sender to player: show `spec`, the text form of an `avatar`
+   * meta value (empty: the default look), for the log name `name`, which seeds the default face; `view` picks the
+   * avatars drawn and `background` the colour behind them. `seq` is echoed by `avatar-preview-state`.
+   */
+  | { type: 'avatar-preview'; seq: number; spec: string; name: string; view?: AvatarPreviewView; background?: string }
+  /** Player to sender: the avatar preview is drawn and takes `avatar-preview` messages; the spec version and catalogue revision it reads. */
+  | { type: 'avatar-preview-ready'; spec: number; revision: number }
+  /**
+   * Player to sender, after each `avatar-preview`: its `seq`, whether the spec gives an avatar (false: the default
+   * look shows), the canonical text of what is drawn (empty for the default look) and the ids the player dropped.
+   */
+  | { type: 'avatar-preview-state'; seq: number; ok: boolean; applied: string; dropped: readonly string[] }
 );
+/** The longest `spec` and `name` of an `avatar-preview` message. */
+export const PLAYER_MAX_AVATAR_PREVIEW_TEXT = 256;
+/** Which avatars the preview draws: as it always shows, as it shows during AI-assisted work, or both side by side. */
+export type AvatarPreviewView = 'both' | 'base' | 'ai';
+const PREVIEW_VIEWS: readonly string[] = ['both', 'base', 'ai'];
+const MAX_SEQ = 2 ** 31 - 1;
+const MAX_DROPPED = 32;
 type Body<T extends PlayerMessage['type']> = Omit<Extract<PlayerMessage, { type: T }>, keyof Envelope>;
 
 export function playerMessage<T extends PlayerMessage['type']>(body: Body<T> & { type: T }): PlayerMessage {
@@ -81,6 +151,30 @@ const count = (value: unknown, min: number, max: number): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= min && value <= max;
 const title = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= MAX_TITLE && !UNSAFE_TEXT.test(value);
+
+const previewText = (value: unknown): value is string =>
+  typeof value === 'string' && value.length <= PLAYER_MAX_AVATAR_PREVIEW_TEXT && !UNSAFE_TEXT.test(value);
+const SPEC_TEXT = /^[\x21-\x7e]*$/;
+const SPEC_RESERVED = /[%;|=]/;
+const HEX6 = /^[0-9a-fA-F]{6}$/;
+const WORD = /^[a-z][a-z0-9-]{0,23}$/;
+/** An author name as a custom log line can carry it, shown as text: no `|`, no line break, no control or bidi override. */
+const avatarName = (value: unknown): value is string =>
+  typeof value === 'string' && value.length > 0 && value.length <= PLAYER_MAX_AVATAR_NAME && !UNSAFE_TEXT.test(value) && !value.includes('|');
+/** A spec's text: what an `avatar` meta value may hold. The engine's parser decides whether it gives an avatar. */
+const avatarSpecText = (value: unknown): value is string =>
+  typeof value === 'string' && value.length > 0 && value.length <= PLAYER_MAX_AVATAR_SPEC && SPEC_TEXT.test(value) && !SPEC_RESERVED.test(value);
+
+function validAvatarEntries(value: unknown): value is readonly PlayerAvatarEntry[] {
+  return Array.isArray(value) && value.length <= PLAYER_MAX_AVATAR_ENTRIES && value.every((entry) =>
+    Array.isArray(entry) && entry.length === 2 && avatarName(entry[0]) && avatarSpecText(entry[1]));
+}
+
+function validFeatures(value: unknown): value is readonly PlayerFeature[] {
+  // Words this version does not know are allowed, so a newer player's announcement still reads.
+  return Array.isArray(value) && value.length <= 16 && value.every((f) => typeof f === 'string' && WORD.test(f))
+    && new Set(value).size === value.length;
+}
 
 function validOptions(value: unknown): value is PlayerOptions {
   if (!isRecord(value)) return false;
@@ -169,6 +263,7 @@ export function playerUrl(player: string, handoff: PlayerUrlHandoff, sources: re
     if (!title(handoff.title)) throw invalid();
     params.set('title', handoff.title);
   }
+  if (handoff.avatars !== undefined) params.set('avatars', checkSrc(handoff.avatars, url, sources));
   if (!validOptions(handoff.options)) throw invalid();
   for (const [name, value] of Object.entries(handoff.options)) params.set(`o.${name}`, value);
   const fragment = params.toString();
@@ -177,7 +272,11 @@ export function playerUrl(player: string, handoff: PlayerUrlHandoff, sources: re
   return url.href;
 }
 
-/** Reads the player's own fragment. `player` is the player page's URL; `sources` the origins it may fetch logs from. */
+/**
+ * Reads the player's own fragment. `player` is the player page's URL; `sources` the origins it may fetch logs from.
+ * Keys: `src`, `title`, `o.<option>` and `avatars`; any other, or a repeated one, refuses the link. An `avatars` URL
+ * that `src` would refuse is left out, and the log plays without avatars.
+ */
 export function parsePlayerFragment(hash: string, player: string, sources: readonly string[]): PlayerUrlHandoff {
   if (typeof hash !== 'string') throw invalid();
   const fragment = hash.startsWith('#') ? hash.slice(1) : hash;
@@ -185,19 +284,43 @@ export function parsePlayerFragment(hash: string, player: string, sources: reado
   const page = new URL(player);
   page.hash = '';
   const seen = new Set<string>(), options: Record<string, string> = {};
-  let src: string | undefined, name: string | undefined;
+  let src: string | undefined, name: string | undefined, avatars: string | undefined;
   for (const [key, value] of new URLSearchParams(fragment)) {
     if (seen.has(key)) throw invalid();
     seen.add(key);
     if (key === 'src') src = value;
     else if (key === 'title') name = value;
+    else if (key === 'avatars') avatars = value;
     // Checked before it is a key, so `o.__proto__` cannot slip past as a prototype assignment.
     else if (key.startsWith('o.') && OPTION_NAME.test(key.slice(2))) options[key.slice(2)] = value;
     else throw invalid();
   }
   if (name !== undefined && !title(name)) throw invalid();
   if (!validOptions(options)) throw invalid();
-  return { src: checkSrc(src, page, sources), ...(name === undefined ? {} : { title: name }), options };
+  const handoff: PlayerUrlHandoff = { src: checkSrc(src, page, sources), ...(name === undefined ? {} : { title: name }), options };
+  if (avatars !== undefined) {
+    try { handoff.avatars = checkSrc(avatars, page, sources); } catch { /* Not an allowed source: no avatars. */ }
+  }
+  return handoff;
+}
+
+/**
+ * Reads the avatar data document a link's `avatars` URL serves: exactly `{"avatars": [[name, spec], ...]}`, with the
+ * limits and rules of the `avatars` message, the first pair of a name winning. Null for anything else, which the
+ * player treats as no avatar data. `text` is the response body, at most `PLAYER_MAX_AVATAR_DATA_BYTES` bytes.
+ */
+export function parsePlayerAvatarData(text: string): readonly PlayerAvatarEntry[] | null {
+  if (typeof text !== 'string' || text.length > PLAYER_MAX_AVATAR_DATA_BYTES) return null;
+  let data: unknown;
+  try { data = JSON.parse(text); } catch { return null; }
+  if (!isRecord(data) || !exactKeys(data, ['avatars']) || !validAvatarEntries(data.avatars)) return null;
+  return firstPerName(data.avatars);
+}
+
+/** The avatar data document for `avatars`, as `parsePlayerAvatarData` reads it. Throws on a list outside the limits. */
+export function playerAvatarData(avatars: readonly PlayerAvatarEntry[]): string {
+  if (!validAvatarEntries(avatars)) throw invalid();
+  return JSON.stringify({ avatars: avatars.map(([name, spec]) => [name, spec]) });
 }
 
 /**
@@ -228,6 +351,24 @@ export function parsePlayerMessage(data: unknown): { message: PlayerMessage } | 
         && ['version', 'invalid', 'size', 'order', 'timeout', 'cancelled'].includes(data.code as string);
       break;
     case 'event': ok = exactKeys(data, [...base, 'event', 'props']) && validEvent(data.event, data.props); break;
+    case 'features': ok = exactKeys(data, [...base, 'features']) && validFeatures(data.features); break;
+    case 'avatars-pending': ok = exactKeys(data, [...base, 'id']) && id(data.id); break;
+    case 'avatars': ok = exactKeys(data, [...base, 'id', 'avatars']) && id(data.id) && validAvatarEntries(data.avatars); break;
+    case 'avatar-preview':
+      ok = exactKeys(data, [...base, 'seq', 'spec', 'name'], ['view', 'background']) && count(data.seq, 0, MAX_SEQ)
+        && previewText(data.spec) && previewText(data.name)
+        && (data.view === undefined || PREVIEW_VIEWS.includes(data.view as string))
+        && (data.background === undefined || (typeof data.background === 'string' && HEX6.test(data.background)));
+      break;
+    case 'avatar-preview-ready':
+      ok = exactKeys(data, [...base, 'spec', 'revision']) && count(data.spec, 1, 999) && count(data.revision, 1, MAX_SEQ);
+      break;
+    case 'avatar-preview-state':
+      ok = exactKeys(data, [...base, 'seq', 'ok', 'applied', 'dropped']) && count(data.seq, 0, MAX_SEQ) && typeof data.ok === 'boolean'
+        && (data.applied === '' || avatarSpecText(data.applied))
+        && Array.isArray(data.dropped) && data.dropped.length <= MAX_DROPPED
+        && data.dropped.every((d: unknown) => typeof d === 'string' && WORD.test(d));
+      break;
     default: ok = false;
   }
   return ok ? { message: data as unknown as PlayerMessage } : { code: 'invalid' };
@@ -237,30 +378,55 @@ export type HandoffResult =
   /** Not this protocol, a player-to-sender message, or anything after the handoff ended: nothing changed. */
   | { kind: 'ignored' }
   | { kind: 'pending' }
-  | { kind: 'complete'; id: string; log: Uint8Array; title?: string; options: PlayerOptions }
+  /**
+   * The log arrived. `avatars` is absent when the sender declared no supplemental avatar data, the list when it
+   * arrived with the log, and `pending` when it is still to come: then the receiver takes one more message, reported
+   * as `avatars`.
+   */
+  | { kind: 'complete'; id: string; log: Uint8Array; title?: string; options: PlayerOptions; avatars?: readonly PlayerAvatarEntry[] | 'pending' }
+  /** The supplemental avatar data declared for log `id`, after the log: empty when the sender sent none, gave up or sent a bad list. */
+  | { kind: 'avatars'; id: string; avatars: readonly PlayerAvatarEntry[] }
   /** The handoff failed. Reported once; everything after it is ignored. */
   | { kind: 'error'; id?: string; code: PlayerErrorCode };
 
+/** `entries` with only the first pair of each name. */
+function firstPerName(entries: readonly PlayerAvatarEntry[]): readonly PlayerAvatarEntry[] {
+  const seen = new Set<string>();
+  return entries.filter(([name]) => !seen.has(name) && (seen.add(name), true));
+}
+
 /**
- * The player's side of a `postMessage` handoff: one log, in order, with the protocol's fixed limits.
- * The first error ends it, and so does completion; later messages are ignored. Origin and source
- * checks belong to the caller, before this.
+ * The player's side of a `postMessage` handoff: one log, in order, with the protocol's fixed limits, and the
+ * supplemental avatar data its sender declares for it. The first error in the log's own messages ends it, and so does
+ * completion, unless avatar data is still to come: then only that one message counts. Avatar data never ends it: a
+ * bad supplement is none. Later messages are ignored. Origin and source checks belong to the caller, before this.
  */
 export class PlayerHandoffReceiver {
   private begin: Extract<PlayerMessage, { type: 'begin' }> | null = null;
   private readonly parts: Uint8Array[] = [];
   private received = 0;
-  private state: 'waiting' | 'receiving' | 'closed' = 'waiting';
+  private state: 'waiting' | 'receiving' | 'supplement' | 'closed' = 'waiting';
+  private declared = false;
+  private avatars: readonly PlayerAvatarEntry[] | null = null;
 
   receive(data: unknown): HandoffResult {
     if (this.state === 'closed') return { kind: 'ignored' };
     const parsed = parsePlayerMessage(data);
     if (parsed === null) return { kind: 'ignored' };
+    if (this.state === 'supplement') return this.supplement(data, parsed);
+    // Avatar data is supplemental: whatever is wrong with it, the log still arrives.
+    const type = (data as Record<string, unknown>).type;
+    if (type === 'avatars-pending' || type === 'avatars') return this.early(type, parsed);
     if ('code' in parsed) return this.fail(parsed.code, this.begin?.id);
     const message = parsed.message;
     // A sender that gives up says so for its handoff; the player's own messages change nothing.
     if (message.type === 'error' && this.begin && message.id === this.begin.id) return this.fail(message.code, message.id);
-    if (message.type === 'ready' || message.type === 'ack' || message.type === 'error' || message.type === 'event') return { kind: 'ignored' };
+    if (message.type === 'ready' || message.type === 'ack' || message.type === 'error' || message.type === 'event'
+      || message.type === 'features') return { kind: 'ignored' };
+    // The avatar preview's messages are another mode's (apps/player, `?avatar-preview`).
+    if (message.type === 'avatar-preview' || message.type === 'avatar-preview-ready' || message.type === 'avatar-preview-state') {
+      return { kind: 'ignored' };
+    }
     if (message.type === 'begin') {
       if (this.state !== 'waiting') return this.fail('order', this.begin?.id);
       this.begin = message;
@@ -268,7 +434,7 @@ export class PlayerHandoffReceiver {
       return { kind: 'pending' };
     }
     const begin = this.begin;
-    if (!begin || message.id !== begin.id) return this.fail('order', begin?.id);
+    if (!begin || !('id' in message) || message.id !== begin.id) return this.fail('order', begin?.id);
     if (message.type === 'chunk') {
       if (message.seq !== this.parts.length || message.seq >= begin.chunks) return this.fail('order', begin.id);
       const size = message.data.byteLength;
@@ -282,17 +448,63 @@ export class PlayerHandoffReceiver {
     const log = new Uint8Array(this.received);
     let at = 0;
     for (const part of this.parts.splice(0)) { log.set(part, at); at += part.byteLength; }
-    this.state = 'closed';
-    return { kind: 'complete', id: begin.id, log, ...(begin.title === undefined ? {} : { title: begin.title }), options: begin.options };
+    const avatars = !this.declared ? undefined : this.avatars ?? 'pending';
+    this.state = avatars === 'pending' ? 'supplement' : 'closed';
+    return {
+      kind: 'complete', id: begin.id, log, ...(begin.title === undefined ? {} : { title: begin.title }), options: begin.options,
+      ...(avatars === undefined ? {} : { avatars }),
+    };
   }
 
-  /** The handoff did not finish in time. */
+  /**
+   * `avatars-pending` or `avatars` before the log is complete. A declaration for this log, once, and one good list
+   * after it are taken. Anything else (malformed, before `begin`, another id, a repeat, a list without a declaration)
+   * never fails the log: once a declaration stands it makes the supplement none, and without one it is ignored.
+   */
+  private early(type: 'avatars-pending' | 'avatars', parsed: { message: PlayerMessage } | { code: PlayerErrorCode }): HandoffResult {
+    const message = 'code' in parsed ? null : parsed.message;
+    const ours = message !== null && this.begin !== null && 'id' in message && message.id === this.begin.id;
+    if (type === 'avatars-pending' && ours && !this.declared) {
+      this.declared = true;
+      return { kind: 'pending' };
+    }
+    if (type === 'avatars' && ours && this.declared && this.avatars === null && message.type === 'avatars') {
+      this.avatars = firstPerName(message.avatars);
+      return { kind: 'pending' };
+    }
+    if (!this.declared) return { kind: 'ignored' };
+    this.avatars = [];
+    return { kind: 'pending' };
+  }
+
+  /** After the log: only the declared `avatars` message counts. A bad one, or the sender giving up, is none. */
+  private supplement(data: unknown, parsed: { message: PlayerMessage } | { code: PlayerErrorCode }): HandoffResult {
+    const id = this.begin!.id;
+    const done = (avatars: readonly PlayerAvatarEntry[]): HandoffResult => {
+      this.state = 'closed';
+      return { kind: 'avatars', id, avatars };
+    };
+    if ('code' in parsed) {
+      const record = data as Record<string, unknown>;
+      return record.type === 'avatars' && record.id === id ? done([]) : { kind: 'ignored' };
+    }
+    const message = parsed.message;
+    if (message.type === 'avatars' && message.id === id) return done(firstPerName(message.avatars));
+    if (message.type === 'error' && message.id === id) return done([]);
+    return { kind: 'ignored' };
+  }
+
+  /** The handoff did not finish in time. Waiting for avatar data after the log is the caller's own clock. */
   timeout(): HandoffResult {
-    return this.state === 'closed' ? { kind: 'ignored' } : this.fail('timeout', this.begin?.id);
+    return this.state === 'closed' || this.state === 'supplement' ? { kind: 'ignored' } : this.fail('timeout', this.begin?.id);
   }
 
-  /** The player stops waiting for this handoff (another log was opened). */
+  /** The player stops waiting for this handoff (another log was opened), or for its avatar data, which it then never reports. */
   cancel(): HandoffResult {
+    if (this.state === 'supplement') {
+      this.state = 'closed';
+      return { kind: 'ignored' };
+    }
     return this.state === 'closed' ? { kind: 'ignored' } : this.fail('cancelled', this.begin?.id);
   }
 
@@ -301,6 +513,21 @@ export class PlayerHandoffReceiver {
     this.parts.length = 0;
     return { kind: 'error', ...(id === undefined ? {} : { id }), code };
   }
+}
+
+/** Whether a player's `features` message announces `feature`: only then may a sender use that feature's messages. */
+export function playerSupports(message: PlayerMessage, feature: PlayerFeature): boolean {
+  return message.type === 'features' && message.features.includes(feature);
+}
+
+/**
+ * The sender's `avatars` message for log `id`: each author's spec by author name. Throws on a bad id, more than
+ * `PLAYER_MAX_AVATAR_ENTRIES` pairs, or a name or spec outside the protocol's limits; send `[]` for none. Send it
+ * only after `avatars-pending`, and only to a player that announced the `avatars` feature.
+ */
+export function playerAvatarsMessage(id: string, avatars: readonly PlayerAvatarEntry[]): PlayerMessage {
+  if (!HANDOFF_ID.test(id) || !validAvatarEntries(avatars)) throw invalid();
+  return playerMessage({ type: 'avatars', id, avatars: avatars.map(([name, spec]) => [name, spec] as const) });
 }
 
 /**

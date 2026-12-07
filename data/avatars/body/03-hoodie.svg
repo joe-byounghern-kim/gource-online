@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="50 236 284 208" data-colour="ffffff">
+  <title>Hoodie</title>
+  <path d="M118 262 Q190 330 262 262" fill="none" stroke="#ffffff" stroke-opacity="0.45" stroke-width="16" stroke-linecap="round"/>
+  <path d="M170 294 L166 352 M210 294 L214 352" fill="none" stroke="#ffffff" stroke-opacity="0.85" stroke-width="5" stroke-linecap="round"/>
+  <circle cx="166" cy="356" r="5" fill="#ffffff"/>
+  <circle cx="214" cy="356" r="5" fill="#ffffff"/>
+  <path d="M120 400 L260 400" fill="none" stroke="#000000" stroke-opacity="0.18" stroke-width="12"/>
+</svg>

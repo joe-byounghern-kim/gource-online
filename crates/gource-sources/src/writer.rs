@@ -13,10 +13,12 @@
 //! associations. Approved custom metadata cannot represent exact association proof,
 //! so rich custom export rejects it rather than silently stripping it.
 
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::io::{self, Write};
 
-use gource_core::events::{ChangeEvent, EventLog, PrLogCoverage, PrLogUpdate};
+use gource_core::avatar::{AvatarSpec, MAX_AVATARS};
+use gource_core::events::{ChangeEvent, EventLog, PrLogCoverage, PrLogUpdate, StrId};
 
 use crate::meta::{MAX_META_BYTES, MAX_PAIRS, escape_into, write_ai_field, write_pr_log};
 use crate::{
@@ -35,6 +37,10 @@ pub struct WriteStats {
     pub coverage_unknown: u64,
     /// Optional associations omitted because custom lacks a trusted source scope.
     pub association_omitted: u64,
+    /// Custom avatars not written: their user had no further commit line
+    /// that is not a pull request event (those lines never carry one), or
+    /// that line's meta field had no room left.
+    pub avatars_omitted: u64,
 }
 
 /// Writes commits in the custom log format, one line per file, the way
@@ -52,7 +58,12 @@ pub struct WriteStats {
 /// ([`crate::meta`], which C++ Gource ignores): the first line of a commit
 /// with AI credits (`ai=...`) and every pull request event (`ev=...`, for
 /// example `ev=pr-merged`) get the colour slot (empty without a colour)
-/// and then the field. The other lines carry no field.
+/// and then the field. A custom avatar ([`CommitSink::avatar`]) goes on the
+/// first line of its user's next plain commit that is not a pull request
+/// event, after any credits there (`ai=...;avatar=v:2,acc:crown`). Like a
+/// reader, the writer keeps only the first valid spec per user name, for at
+/// most [`MAX_AVATARS`] names: a later spec for a user whose spec was already
+/// written or omitted is ignored. The other lines carry no field.
 ///
 /// The first IO error is kept in [`CustomLogWriter::error`]; nothing is
 /// written after it.
@@ -67,6 +78,11 @@ pub struct CustomLogWriter<W: Write> {
     coverage: PrLogCoverage,
     carrier_attempted: bool,
     carrier_emitted: bool,
+    /// Custom avatars waiting for their user's next plain commit.
+    avatars: HashMap<String, AvatarSpec>,
+    /// Users whose avatar was written or omitted: later specs for them are
+    /// ignored, as a reader ignores them.
+    avatars_done: HashSet<String>,
 }
 
 impl<W: Write> CustomLogWriter<W> {
@@ -80,7 +96,16 @@ impl<W: Write> CustomLogWriter<W> {
             coverage: PrLogCoverage::Absent,
             carrier_attempted: false,
             carrier_emitted: false,
+            avatars: HashMap::new(),
+            avatars_done: HashSet::new(),
         }
+    }
+
+    /// Whether a custom avatar waits for `user`'s next commit (it may add a
+    /// meta field to the first line of that commit that is not a pull
+    /// request event).
+    pub fn avatar_pending(&self, user: &str) -> bool {
+        self.avatars.contains_key(user)
     }
 
     pub fn stats(&self) -> WriteStats {
@@ -91,6 +116,7 @@ impl<W: Write> CustomLogWriter<W> {
         if matches!(self.coverage, PrLogCoverage::Known(_)) && !self.carrier_emitted {
             stats.coverage_unknown += 1;
         }
+        stats.avatars_omitted += self.avatars.len() as u64;
         stats
     }
 
@@ -123,8 +149,10 @@ impl<W: Write> CustomLogWriter<W> {
         if self.error.is_some() {
             return;
         }
+        let mut avatars = Avatars::of(log);
         for index in 0..log.commit_count() {
             let commit = log.commit(index);
+            avatars.send(self, log, commit.user);
             let files: Vec<_> = commit
                 .changes
                 .iter()
@@ -166,14 +194,17 @@ impl<W: Write> CustomLogWriter<W> {
                 self.commit_pr(&parsed, &records);
             }
         }
+        avatars.send_rest(self, log);
     }
 
     /// Explicit lossy retry: keep genuine code/AI and free L0, never reinterpret
     /// typed lifecycle rows as code. This is not a successful rich round trip.
     pub fn write_event_log_reduced(&mut self, log: &EventLog) {
         self.stats.coverage_unknown += 1;
+        let mut avatars = Avatars::of(log);
         for index in 0..log.commit_count() {
             let commit = log.commit(index);
+            avatars.send(self, log, commit.user);
             let first = log.records()[index].first_change as usize;
             let files: Vec<_> = commit
                 .changes
@@ -218,6 +249,7 @@ impl<W: Write> CustomLogWriter<W> {
                 byte_offset: commit.byte_offset,
             });
         }
+        avatars.send_rest(self, log);
     }
 
     fn write_rich_commit(
@@ -323,6 +355,16 @@ impl<W: Write> CustomLogWriter<W> {
         if !commit.attrs.is_empty() {
             self.stats.meta_trimmed += write_ai_field(&mut self.meta, commit.attrs) as u64;
         }
+        // The avatar goes on the first line that is not a pull request event;
+        // a commit of event lines only leaves it for the user's next commit.
+        let avatar_line = commit
+            .files
+            .iter()
+            .position(|f| f.event.as_meta().is_none());
+        let avatar = avatar_line.and_then(|_| self.avatars.remove(commit.username));
+        if avatar.is_some() {
+            self.avatars_done.insert(commit.username.to_owned());
+        }
         for (i, file) in commit.files.iter().enumerate() {
             write!(self.out, "{}|", commit.timestamp)?;
             write_field(&mut self.out, commit.username)?;
@@ -344,6 +386,18 @@ impl<W: Write> CustomLogWriter<W> {
                         self.line_meta.push(';');
                     }
                     self.line_meta.push_str(&self.meta);
+                }
+            }
+            if let Some(spec) = avatar.filter(|_| Some(i) == avatar_line) {
+                let before = self.line_meta.len();
+                if !self.line_meta.is_empty() {
+                    self.line_meta.push(';');
+                }
+                self.line_meta.push_str("avatar=");
+                spec.write(&mut self.line_meta);
+                if self.line_meta.len() > MAX_META_BYTES {
+                    self.line_meta.truncate(before);
+                    self.stats.avatars_omitted += 1;
                 }
             }
             let meta = !self.line_meta.is_empty();
@@ -386,7 +440,44 @@ fn write_field<W: Write>(out: &mut W, s: &str) -> io::Result<()> {
     out.write_all(&bytes[start..])
 }
 
+/// The custom avatars of a frozen log, each sent right before its user's
+/// first commit (as a parser would), the rest at the end.
+struct Avatars(HashMap<StrId, AvatarSpec>);
+
+impl Avatars {
+    fn of(log: &EventLog) -> Self {
+        Avatars(log.avatars().iter().copied().collect())
+    }
+
+    fn send<W: Write>(&mut self, writer: &mut CustomLogWriter<W>, log: &EventLog, user: StrId) {
+        if let Some(spec) = self.0.remove(&user) {
+            writer.avatar(log.str(user), spec);
+        }
+    }
+
+    fn send_rest<W: Write>(self, writer: &mut CustomLogWriter<W>, log: &EventLog) {
+        for &(user, _) in log.avatars() {
+            if let Some(&spec) = self.0.get(&user) {
+                writer.avatar(log.str(user), spec);
+            }
+        }
+    }
+}
+
 impl<W: Write> CommitSink for CustomLogWriter<W> {
+    fn avatar(&mut self, user: &str, spec: AvatarSpec) {
+        // The first valid spec per name wins, for at most MAX_AVATARS names
+        // (`EventLog::set_avatar`): the same specs a reader would keep.
+        if !spec.is_valid()
+            || self.avatars.contains_key(user)
+            || self.avatars_done.contains(user)
+            || self.avatars.len() + self.avatars_done.len() >= MAX_AVATARS
+        {
+            return;
+        }
+        self.avatars.insert(user.to_owned(), spec);
+    }
+
     fn pr_log(&mut self, update: PrLogUpdate) {
         self.coverage = self.coverage.updated(update);
         if self.coverage == PrLogCoverage::Unknown && self.error.is_none() {

@@ -7,6 +7,7 @@ import { expect, test } from '@playwright/test';
 import { loadStoredAi, storeAiOption } from '../../src/ai/stored';
 import { loadPresets, loadRemembered, savePresets, saveRemembered } from '../../src/record/options';
 import { keepSettingsInMemory } from '../../src/saved-settings';
+import { loadStoredStyle, storeStyle } from '../../src/style-presets';
 
 const storage = new Map<string, string>();
 (globalThis as unknown as { window: unknown }).window = {
@@ -26,15 +27,18 @@ test('in memory, nothing reaches storage, and the values read back until the log
   storeAiOption('user-style', 'private-repo => hat=on');
   saveRemembered({ 'record-framerate': '30' });
   savePresets(new Map([['private preset', { 'record-framerate': '30' }]]));
+  storeStyle('calm');
   expect([...storage.keys()]).toEqual([]);
   expect(loadStoredAi().options['user-style']).toBe('private-repo => hat=on');
   expect(loadRemembered()['record-framerate']).toBe('30');
   expect([...loadPresets().keys()]).toEqual(['private preset']);
+  expect(loadStoredStyle()).toBe('calm');
 
   keepSettingsInMemory(false);
   expect([...storage.keys()]).toEqual([]);
   expect(loadStoredAi().options['user-style']).toBeUndefined();
   expect([...loadPresets().keys()]).toEqual([]);
+  expect(loadStoredStyle()).toBeNull();
 });
 
 test('in memory, earlier stored settings are still read, and stay as they were', () => {
@@ -51,5 +55,6 @@ test('outside it, settings are stored', () => {
   storeAiOption('user-style', 'a => hat=on');
   saveRemembered({ 'record-framerate': '30' });
   savePresets(new Map([['mine', {}]]));
-  expect([...storage.keys()].sort()).toEqual(['gource.ai-options.v1', 'gource.record.last', 'gource.record.presets']);
+  storeStyle('abstract');
+  expect([...storage.keys()].sort()).toEqual(['gource.ai-options.v1', 'gource.record.last', 'gource.record.presets', 'gource.style.v1']);
 });

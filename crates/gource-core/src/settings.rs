@@ -136,6 +136,14 @@ pub struct Settings {
     pub show_key: bool,
     /// `hide=decorations`: no AI decoration is drawn, from any style layer.
     pub hide_decorations: bool,
+    /// `hide=avatars`: no custom avatar is drawn ([`crate::avatar`]): no
+    /// tint, parts, accessories or default faces; every user has the default
+    /// graphic and name colour.
+    pub hide_avatars: bool,
+    /// `avatar-faces`: a user's part slots that no spec sets take the
+    /// user's default face ([`crate::avatar::default_face`]). Off by
+    /// default, which keeps Gource's look for logs without specs.
+    pub avatar_faces: bool,
     /// Removes typed PR geometry and actions before layout, not by path regex.
     pub hide_pull_requests: bool,
     pub pull_request_mode: PullRequestMode,
@@ -249,7 +257,7 @@ pub struct Settings {
     /// `agent-key`: list the agents seen so far, top right.
     pub agent_key: bool,
     /// `decor-motion`: `full` (true) or `off` (false: capes neither lean
-    /// nor flutter).
+    /// nor flutter, and the accessory glow does not pulse).
     pub decor_motion: bool,
 
     // --- port-only ---
@@ -287,6 +295,8 @@ impl Default for Settings {
             hide_root: false,
             show_key: false,
             hide_decorations: false,
+            hide_avatars: false,
+            avatar_faces: false,
             disable_auto_rotate: false,
             disable_input: false,
 

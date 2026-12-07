@@ -3,7 +3,8 @@ import { Buffer } from 'node:buffer';
 import { test, expect } from '@playwright/test';
 import {
   PLAYER_LOG_FETCH, PLAYER_MAX_CHUNK_BYTES, PLAYER_MAX_FRAGMENT, PLAYER_MAX_LOG_BYTES, PLAYER_MIN_CHUNK_BYTES, PLAYER_PROTOCOL,
-  PLAYER_PROTOCOL_VERSION, PlayerHandoffReceiver, parsePlayerFragment, parsePlayerMessage, parsePlayerOrigins, playerHandoffMessages,
+  PLAYER_MAX_AVATAR_PREVIEW_TEXT, PLAYER_PROTOCOL_VERSION, PlayerHandoffReceiver, PLAYER_FEATURES, PLAYER_MAX_AVATAR_ENTRIES,
+  PLAYER_MAX_AVATAR_NAME, PLAYER_MAX_AVATAR_DATA_BYTES, parsePlayerAvatarData, playerAvatarData, playerAvatarsMessage, playerSupports, parsePlayerFragment, parsePlayerMessage, parsePlayerOrigins, playerHandoffMessages,
   playerMessage, playerOriginAllowed, playerUrl, PLAYER_EVENTS, SIZE_CLASSES, type HandoffResult, type PlayerMessage,
 } from '../src/index.js';
 
@@ -243,4 +244,247 @@ test('the sender refuses an empty log and a bad id, title or chunk size', () => 
   expect(() => playerHandoffMessages(bytes(1), { id: 'handoff-1', title: '', options: {} })).toThrow();
   expect(() => playerHandoffMessages(bytes(1), { id: 'handoff-1', options: {} }, K - 1)).toThrow();
   expect(() => playerHandoffMessages(bytes(1), { id: 'handoff-1', options: {} }, PLAYER_MAX_CHUNK_BYTES + 1)).toThrow();
+});
+
+test('avatar preview messages', () => {
+  const envelope = { protocol: 'gource-player', version: 1 };
+  const preview = playerMessage({ type: 'avatar-preview', seq: 3, spec: 'v:2,acc:crown,top:curly', name: 'Jane Doe', view: 'ai', background: '1a1a1a' });
+  expect(parsePlayerMessage(preview)).toEqual({ message: { ...envelope, type: 'avatar-preview', seq: 3, spec: 'v:2,acc:crown,top:curly', name: 'Jane Doe', view: 'ai', background: '1a1a1a' } });
+  // an empty spec is the default look, an empty name is fine; view and background are optional
+  expect(parsePlayerMessage({ ...envelope, type: 'avatar-preview', seq: 0, spec: '', name: '' })).toHaveProperty('message');
+  expect(parsePlayerMessage(playerMessage({ type: 'avatar-preview-ready', spec: 2, revision: 1 }))).toHaveProperty('message');
+  const state = playerMessage({ type: 'avatar-preview-state', seq: 3, ok: true, applied: 'v:2,acc:crown,top:curly', dropped: ['laser'] });
+  expect(parsePlayerMessage(state)).toEqual({ message: state });
+  expect(parsePlayerMessage({ ...envelope, type: 'avatar-preview-state', seq: 0, ok: false, applied: '', dropped: [] })).toHaveProperty('message');
+  for (const data of [
+    { ...envelope, type: 'avatar-preview', seq: 0, spec: 'v:2' },
+    { ...envelope, type: 'avatar-preview', spec: 'v:2', name: '' },
+    { ...envelope, type: 'avatar-preview', seq: -1, spec: '', name: '' },
+    { ...envelope, type: 'avatar-preview', seq: 2 ** 31, spec: '', name: '' },
+    { ...envelope, type: 'avatar-preview', seq: 0, spec: 3, name: '' },
+    { ...envelope, type: 'avatar-preview', seq: 0, spec: 'x'.repeat(PLAYER_MAX_AVATAR_PREVIEW_TEXT + 1), name: '' },
+    { ...envelope, type: 'avatar-preview', seq: 0, spec: '', name: 'jane‮' },
+    { ...envelope, type: 'avatar-preview', seq: 0, spec: '', name: '', extra: 1 },
+    { ...envelope, type: 'avatar-preview', seq: 0, spec: '', name: '', view: 'left' },
+    { ...envelope, type: 'avatar-preview', seq: 0, spec: '', name: '', background: '#fff' },
+    { ...envelope, type: 'avatar-preview-state', seq: 0, ok: 'yes', applied: '', dropped: [] },
+    { ...envelope, type: 'avatar-preview-state', seq: 0, ok: true, applied: 'a|b', dropped: [] },
+    { ...envelope, type: 'avatar-preview-state', seq: 0, ok: true, applied: '', dropped: ['Not An Id'] },
+    { ...envelope, type: 'avatar-preview-state', ok: true },
+    { ...envelope, type: 'avatar-preview-ready' },
+    { ...envelope, type: 'avatar-preview-ready', spec: 2, revision: 0 },
+  ]) expect(parsePlayerMessage(data), JSON.stringify(data)).toEqual({ code: 'invalid' });
+});
+
+test('a log handoff ignores the avatar preview messages and the player’s features', () => {
+  const receiver = new PlayerHandoffReceiver();
+  for (const body of [
+    { type: 'avatar-preview', seq: 1, spec: 'v:2,acc:crown', name: 'jane' },
+    { type: 'avatar-preview-ready', spec: 2, revision: 1 },
+    { type: 'avatar-preview-state', seq: 1, ok: true, applied: 'v:2,acc:crown', dropped: [] },
+    { type: 'features', features: PLAYER_FEATURES },
+  ] as const) expect(receiver.receive(playerMessage(body))).toEqual({ kind: 'ignored' });
+});
+
+// Supplemental avatar data: declared between `begin` and `end`, sent once, before or after the log.
+
+const JANE: readonly [string, string] = ['Jane Doe', 'v:2,tint:3366cc,acc:crown,top:curly'];
+const BOB: readonly [string, string] = ['bob', 'v:1,acc:glasses'];
+
+test('the player announces its features, and a sender reads them; unknown words still read', () => {
+  const features = playerMessage({ type: 'features', features: PLAYER_FEATURES });
+  expect(PLAYER_FEATURES).toEqual(['avatars']);
+  const parsed = parsePlayerMessage(structuredClone(features));
+  expect(parsed).toEqual({ message: features });
+  expect(playerSupports((parsed as { message: PlayerMessage }).message, 'avatars')).toBe(true);
+  expect(playerSupports(playerMessage({ type: 'ready' }), 'avatars')).toBe(false);
+  expect(parsePlayerMessage({ ...envelope, type: 'features', features: ['avatars', 'later-thing'] })).toHaveProperty('message');
+  for (const data of [
+    { ...envelope, type: 'features' },
+    { ...envelope, type: 'features', features: 'avatars' },
+    { ...envelope, type: 'features', features: ['avatars', 'avatars'] },
+    { ...envelope, type: 'features', features: ['Avatars'] },
+    { ...envelope, type: 'features', features: Array.from({ length: 17 }, (_, i) => `f${i}`) },
+    { ...envelope, type: 'features', features: [], extra: 1 },
+  ]) expect(parsePlayerMessage(data), JSON.stringify(data)).toEqual({ code: 'invalid' });
+});
+
+test('avatar data checks its names, specs and size', () => {
+  const ok = playerAvatarsMessage('handoff-1', [JANE, BOB]);
+  expect(parsePlayerMessage(structuredClone(ok))).toEqual({ message: ok });
+  expect(parsePlayerMessage(playerAvatarsMessage('handoff-1', []))).toHaveProperty('message');
+  const full = Array.from({ length: PLAYER_MAX_AVATAR_ENTRIES }, (_, i) => [`user ${i}`, 'v:2,acc:crown,top:curly'] as const);
+  expect(parsePlayerMessage(playerAvatarsMessage('handoff-1', full))).toHaveProperty('message');
+  // Unknown ids and newer versions are the engine's to drop: the protocol checks only the text's shape.
+  expect(() => playerAvatarsMessage('handoff-1', [['jane', 'v:9,laser:on']])).not.toThrow();
+  for (const avatars of [
+    [...full, ['one more', 'v:2']],
+    [['', 'v:2']],
+    [['x'.repeat(PLAYER_MAX_AVATAR_NAME + 1), 'v:2']],
+    [['a|b', 'v:2']],
+    [['line\nbreak', 'v:2']],
+    [['bidi‮', 'v:2']],
+    [['jane', '']],
+    [['jane', 'v:2,tint:' + 'a'.repeat(190)]],
+    [['jane', 'v:2;acc:crown']],
+    [['jane', 'v:2,acc:cröwn']],
+    [['jane', 'v 2']],
+    [['jane']],
+    [['jane', 'v:2', 'extra']],
+    [['jane', 2]],
+  ] as unknown as Array<Array<readonly [string, string]>>) {
+    expect(() => playerAvatarsMessage('handoff-1', avatars), JSON.stringify(avatars).slice(0, 80)).toThrow();
+    expect(parsePlayerMessage({ ...envelope, type: 'avatars', id: 'handoff-1', avatars })).toEqual({ code: 'invalid' });
+  }
+  expect(() => playerAvatarsMessage('bad id', [])).toThrow();
+  expect(parsePlayerMessage({ ...envelope, type: 'avatars', id: 'handoff-1' })).toEqual({ code: 'invalid' });
+  expect(parsePlayerMessage({ ...envelope, type: 'avatars-pending', id: 'handoff-1', extra: 1 })).toEqual({ code: 'invalid' });
+});
+
+/** The log's messages with `avatars-pending` after `begin`, and `extra` before `end`. */
+const withAvatars = (log: Uint8Array, extra: PlayerMessage[] = []): PlayerMessage[] => {
+  const [begin, ...rest] = playerHandoffMessages(log, { id: 'handoff-1', options: {} }, K);
+  const end = rest.pop()!;
+  return [begin!, playerMessage({ type: 'avatars-pending', id: 'handoff-1' }), ...rest, ...extra, end];
+};
+
+test('avatar data sent with the log arrives with it, first pair per name', () => {
+  const log = bytes(2 * K + 7);
+  const receiver = new PlayerHandoffReceiver();
+  const results = deliver(receiver, delivered(withAvatars(log, [playerAvatarsMessage('handoff-1', [JANE, BOB, ['bob', 'v:2,acc:crown']])])));
+  expect(results.at(-1)).toEqual({ kind: 'complete', id: 'handoff-1', log, options: {}, avatars: [JANE, BOB] });
+  expect(receiver.receive(playerAvatarsMessage('handoff-1', [JANE]))).toEqual({ kind: 'ignored' });
+});
+
+test('avatar data declared but not yet sent follows the log, once', () => {
+  const log = bytes(10);
+  const receiver = new PlayerHandoffReceiver();
+  expect(deliver(receiver, delivered(withAvatars(log))).at(-1)).toEqual({ kind: 'complete', id: 'handoff-1', log, options: {}, avatars: 'pending' });
+  // The player's own messages, another log's data and other noise change nothing; the handoff's clock is over.
+  for (const noise of [playerMessage({ type: 'ack', id: 'handoff-1' }), playerAvatarsMessage('handoff-2', [JANE]), { type: 'other' }, 'x',
+    { ...envelope, type: 'begin' }, playerMessage({ type: 'avatars-pending', id: 'handoff-1' })]) {
+    expect(receiver.receive(noise)).toEqual({ kind: 'ignored' });
+  }
+  expect(receiver.timeout()).toEqual({ kind: 'ignored' });
+  expect(receiver.receive(structuredClone(playerAvatarsMessage('handoff-1', [JANE, JANE])))).toEqual({ kind: 'avatars', id: 'handoff-1', avatars: [JANE] });
+  expect(receiver.receive(playerAvatarsMessage('handoff-1', [BOB]))).toEqual({ kind: 'ignored' });
+});
+
+test('after the log, bad avatar data or a sender that gives up is no avatar data; the player can stop waiting quietly', () => {
+  const pending = () => {
+    const receiver = new PlayerHandoffReceiver();
+    expect(deliver(receiver, delivered(withAvatars(bytes(10)))).at(-1)).toMatchObject({ avatars: 'pending' });
+    return receiver;
+  };
+  const none = { kind: 'avatars', id: 'handoff-1', avatars: [] };
+  expect(pending().receive({ ...envelope, type: 'avatars', id: 'handoff-1', avatars: [['a|b', 'v:2']] })).toEqual(none);
+  expect(pending().receive(playerMessage({ type: 'error', id: 'handoff-1', code: 'cancelled' }))).toEqual(none);
+  expect(pending().receive(playerAvatarsMessage('handoff-1', []))).toEqual(none);
+  const stopped = pending();
+  expect(stopped.cancel()).toEqual({ kind: 'ignored' });
+  expect(stopped.receive(playerAvatarsMessage('handoff-1', [JANE]))).toEqual({ kind: 'ignored' });
+});
+
+test('bad avatar data never fails the log: with a declaration it is none, without one it is ignored', () => {
+  const log = bytes(2 * K);
+  const [begin, c0, c1, end] = delivered(playerHandoffMessages(log, { id: 'handoff-1', options: {} }, K));
+  const pendingMsg = playerMessage({ type: 'avatars-pending', id: 'handoff-1' });
+  const data = playerAvatarsMessage('handoff-1', [JANE]);
+  const malformed = { ...envelope, type: 'avatars', id: 'handoff-1', avatars: 'x' };
+  const badPending = { ...envelope, type: 'avatars-pending', id: 'bad id' };
+  const complete = (avatars?: readonly (readonly [string, string])[]): HandoffResult =>
+    ({ kind: 'complete', id: 'handoff-1', log, options: {}, ...(avatars === undefined ? {} : { avatars }) });
+  const cases: Array<[unknown[], HandoffResult]> = [
+    // Without a declaration: ignored, the log arrives as if nothing was sent.
+    [[pendingMsg, begin, c0, c1, end], complete()],
+    [[begin, data, c0, c1, end], complete()],
+    [[begin, playerMessage({ type: 'avatars-pending', id: 'handoff-2' }), c0, c1, end], complete()],
+    [[begin, badPending, c0, c1, end], complete()],
+    [[begin, malformed, c0, c1, end], complete()],
+    // With one: none, and a good list after the fault does not bring it back.
+    [[begin, pendingMsg, pendingMsg, c0, c1, end], complete([])],
+    [[begin, pendingMsg, data, data, c0, c1, end], complete([])],
+    [[begin, pendingMsg, malformed, c0, c1, end], complete([])],
+    [[begin, pendingMsg, malformed, data, c0, c1, end], complete([])],
+    [[begin, pendingMsg, playerAvatarsMessage('handoff-2', [JANE]), c0, data, c1, end], complete([])],
+    [[begin, pendingMsg, data, badPending, c0, c1, end], complete([])],
+    // The log's own messages out of order still fail it.
+    [[begin, pendingMsg, data, c1], { kind: 'error', id: 'handoff-1', code: 'order' }],
+  ];
+  for (const [messages, expected] of cases) {
+    const results = deliver(new PlayerHandoffReceiver(), messages);
+    expect(results.filter((r) => r.kind === 'error' && expected.kind !== 'error'), JSON.stringify(messages.map((m) => (m as { type?: string }).type))).toEqual([]);
+    expect(outcome(results)).toEqual(expected);
+  }
+  // Declared at any point between begin and end.
+  expect(outcome(deliver(new PlayerHandoffReceiver(), [begin, c0, c1, pendingMsg, end]))).toMatchObject({ kind: 'complete', avatars: 'pending' });
+});
+
+test('without a declaration nothing changes: no avatars key, and later avatar data is ignored', () => {
+  const log = bytes(10);
+  const receiver = new PlayerHandoffReceiver();
+  const result = deliver(receiver, delivered(playerHandoffMessages(log, { id: 'handoff-1', options: {} }))).at(-1);
+  expect(result).toEqual({ kind: 'complete', id: 'handoff-1', log, options: {} });
+  expect(receiver.receive(playerAvatarsMessage('handoff-1', [JANE]))).toEqual({ kind: 'ignored' });
+});
+
+test('a link carries the URL of its avatar data, under the same source rules as the log', () => {
+  const url = playerUrl(PLAYER, { src: '/log', avatars: 'https://app.example.test/api/avatars?k=1&x=2', title: 'Repo', options: { hide: 'date' } }, SOURCES);
+  expect(new URLSearchParams(new URL(url).hash.slice(1)).get('avatars')).toBe('https://app.example.test/api/avatars?k=1&x=2');
+  expect(parsePlayerFragment(new URL(url).hash, PLAYER, SOURCES)).toEqual({
+    src: 'https://viewer.example.test/log', avatars: 'https://app.example.test/api/avatars?k=1&x=2', title: 'Repo', options: { hide: 'date' } });
+  // A path is the player's own origin, as for the log.
+  expect(parsePlayerFragment('#src=%2Flog&avatars=%2Favatars.json', PLAYER, [])).toEqual({
+    src: 'https://viewer.example.test/log', avatars: 'https://viewer.example.test/avatars.json', options: {} });
+  // Without it, nothing changes.
+  expect(parsePlayerFragment('#src=%2Flog', PLAYER, SOURCES)).not.toHaveProperty('avatars');
+});
+
+test('an avatar data URL the log could not come from is left out, and the log still plays; building one throws', () => {
+  for (const bad of [
+    'https://evil.example.test/avatars', 'https://app.example.test.evil.test/avatars', '//evil.example.test/avatars', 'data:application/json,{}',
+    'javascript:alert(1)', 'https://user:pass@app.example.test/avatars', 'https://app.example.test/avatars#x', '', 'x'.repeat(2049), '/',
+  ]) {
+    const hash = `#${new URLSearchParams({ src: '/log', avatars: bad })}`;
+    expect(parsePlayerFragment(hash, PLAYER, SOURCES), bad).toEqual({ src: 'https://viewer.example.test/log', options: {} });
+    expect(() => playerUrl(PLAYER, { src: '/log', avatars: bad, options: {} }, SOURCES), bad).toThrow('Invalid player handoff.');
+  }
+  // Like every key, a repeated one refuses the link.
+  expect(() => parsePlayerFragment('#src=%2Flog&avatars=%2Fa&avatars=%2Fb', PLAYER, SOURCES)).toThrow('Invalid player handoff.');
+});
+
+test('avatar data documents are exactly {"avatars": [[name, spec], ...]} within the message limits', () => {
+  expect(parsePlayerAvatarData('{"avatars":[]}')).toEqual([]);
+  expect(parsePlayerAvatarData(playerAvatarData([JANE, BOB, ['bob', 'v:2,acc:crown']]))).toEqual([JANE, BOB]);
+  expect(parsePlayerAvatarData(' {"avatars" : [["jane","v:2,acc:crown"]]}\n')).toEqual([['jane', 'v:2,acc:crown']]);
+  const full = Array.from({ length: PLAYER_MAX_AVATAR_ENTRIES }, (_, i) => [`user ${i}`, 'v:2,acc:crown,top:curly'] as const);
+  expect(parsePlayerAvatarData(playerAvatarData(full))).toHaveLength(PLAYER_MAX_AVATAR_ENTRIES);
+  for (const bad of [
+    '', 'null', '[]', '{}', '"x"', '{"avatars":{}}', '{"avatars":null}', '{"avatars":[],"extra":1}', '{"avatars":[],"__proto__":{}}',
+    '{"avatars":[["jane"]]}', '{"avatars":[["jane","v:2",1]]}', '{"avatars":[["","v:2"]]}', '{"avatars":[["a|b","v:2"]]}',
+    '{"avatars":[["line\\nbreak","v:2"]]}', '{"avatars":[["jane",""]]}', '{"avatars":[["jane","v:2;acc:crown"]]}', '{"avatars":[["jane",2]]}',
+    '{"avatars":[]', JSON.stringify({ avatars: [...full, ['one more', 'v:2']] }),
+    JSON.stringify({ avatars: [['x'.repeat(PLAYER_MAX_AVATAR_NAME + 1), 'v:2']] }),
+  ]) expect(parsePlayerAvatarData(bad), bad.slice(0, 80)).toBeNull();
+  expect(() => playerAvatarData([['', 'v:2']])).toThrow('Invalid player handoff.');
+});
+
+test('avatar data text over the byte cap is none, however valid its document', () => {
+  // A real pair padded with JSON whitespace: at the cap it reads, one unit past it it does not.
+  const start = '{"avatars":[["jane","v:2,acc:crown"]', end = ']}';
+  const padded = (length: number) => start + ' '.repeat(length - start.length - end.length) + end;
+  expect(parsePlayerAvatarData(padded(PLAYER_MAX_AVATAR_DATA_BYTES))).toEqual([['jane', 'v:2,acc:crown']]);
+  expect(parsePlayerAvatarData(padded(PLAYER_MAX_AVATAR_DATA_BYTES + 1))).toBeNull();
+});
+
+test('the largest avatar data within the limits fits under the byte cap', () => {
+  // The longest names: of surrogate pairs (4 bytes per 2 units), of three-byte characters and of quotes JSON escapes.
+  const spec = 'v:2,' + 'a'.repeat(188);
+  for (const char of ['😀', '가', '"']) {
+    const name = (i: number) => String(i).padStart(4, '0') + char.repeat((PLAYER_MAX_AVATAR_NAME - 4) / char.length);
+    const list = Array.from({ length: PLAYER_MAX_AVATAR_ENTRIES }, (_, i) => [name(i), spec] as const);
+    const text = playerAvatarData(list);
+    expect(new TextEncoder().encode(text).byteLength, char).toBeLessThanOrEqual(PLAYER_MAX_AVATAR_DATA_BYTES);
+    expect(parsePlayerAvatarData(text), char).toHaveLength(PLAYER_MAX_AVATAR_ENTRIES);
+  }
 });

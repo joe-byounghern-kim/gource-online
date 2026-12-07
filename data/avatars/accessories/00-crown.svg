@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="100 0 178 92" data-slot="head" data-colour="f2c23a">
+  <title>Crown</title>
+  <path d="M118 82 L112 26 L144 54 L168 14 L188 46 L208 14 L232 54 L264 26 L258 82 Q188 92 118 82 Z" fill="#f2f2f2"/>
+  <path d="M118 82 L116 66 Q188 76 260 66 L258 82 Q188 92 118 82 Z" fill="#c4c4c4"/>
+  <circle cx="112" cy="26" r="7" fill="#ffffff"/>
+  <circle cx="168" cy="14" r="7" fill="#ffffff"/>
+  <circle cx="208" cy="14" r="7" fill="#ffffff"/>
+  <circle cx="264" cy="26" r="7" fill="#ffffff"/>
+  <circle cx="188" cy="74" r="7" fill="#6e6e6e"/>
+  <circle cx="150" cy="72" r="5" fill="#6e6e6e"/>
+  <circle cx="226" cy="72" r="5" fill="#6e6e6e"/>
+</svg>

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="118 238 146 120" data-slot="neck" data-colour="3fa7d6">
+  <title>Scarf</title>
+  <path d="M126 252 Q188 292 256 252 L258 276 Q188 316 124 276 Z" fill="#ececec"/>
+  <path d="M214 280 L238 280 L246 350 L222 350 Z" fill="#dcdcdc"/>
+  <path d="M140 262 L140 288 M164 272 L164 298 M212 272 L212 298 M236 262 L236 288 M226 304 L240 304 M228 326 L242 326" fill="none" stroke="#a6a6a6" stroke-width="6"/>
+</svg>

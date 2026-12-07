@@ -269,6 +269,36 @@ workstream, was taken by another workstream's gource-server
   in one tick) and the port is faster than the C++ there too.
 - **Timer resolution:** browser numbers are quantised to 0.1 ms.
 
+## Download size
+
+`gource_web_bg.wasm` from `scripts/build-web.sh --release` (Rust 1.98.1, wasm-bindgen 0.2.129, macOS
+arm64), compressed with `gzip -9` and `brotli -q 11`. The budgets (`docs/features/README.md`, "Wasm
+size") are cumulative against 8a3ecec: F1 +150 KiB gzip and F3 +60 KiB gzip, +210 KiB together, and F1
+at most 400 KiB raw. The 8a3ecec build here is 56 bytes larger than the 1,558,409 bytes the budget
+names, from the build directory's path in the binary.
+
+| Build | Raw | gzip -9 | Brotli 11 |
+| --- | ---: | ---: | ---: |
+| 8a3ecec (budget base) | 1,558,465 | 319,067 | 250,838 |
+| `web-mvp` 2c82cd7 (custom avatars version 1, decorations, recording) | 2,329,953 | 534,305 | 411,984 |
+| Custom avatars version 2 (viewer#186) | 2,687,053 | 568,602 | 441,442 |
+
+Version 2 over `web-mvp`: +357,100 bytes raw (348.7 KiB, within the 400 KiB raw cap), +34,297 gzip
+(33.5 KiB), +29,458 Brotli. Most of it is the avatar atlas, embedded raw as grey plus alpha: 512x384,
+393,216 bytes, with 64 px cells for hairstyles and accessories and 32 px cells for the eyes, mouth, face
+and body details. An earlier 512x1024 atlas with 64 px cells only made the module 2,948,614 bytes raw
+(+618,661) and 575,368 gzip.
+
+Cumulative over 8a3ecec: +249,535 bytes gzip (243.7 KiB) against the +210 KiB budget, 33.7 KiB over.
+`web-mvp` alone was already +215,238 (210.2 KiB). The ways back under it, none taken here:
+
+- Load the atlas at run time as a PNG next to the module instead of embedding it: the embedded atlas is
+  43,548 bytes of the module's gzip (35,950 Brotli), but `data/avatars.png` is 52,198 bytes, so the
+  module shrinks while the page downloads slightly more, with one more request and a decode before the
+  first frame with avatars.
+- Move the recorder to a separate module loaded on first Record, as REC-119 provides for.
+- Raise the budget.
+
 ## How to rerun
 
 ```sh

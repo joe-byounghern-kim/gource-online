@@ -708,3 +708,109 @@ fn rich_hud_reserves_f1_columns_without_moving_or_evicting_agent_rows() {
         }
     }
 }
+
+// ---------------------------------------------------------------- accessories
+
+use gource_core::avatar::Accessory;
+
+/// `scene` with user 0 wearing `accessories` at AI envelope `ai` (and
+/// `decor`).
+fn wearing(accessories: u32, ai: f32, decor: UserDecor) -> SceneView {
+    let mut v = scene(VP, 1.0, [decor, NONE, NONE]);
+    v.users[0].avatar.accessories = accessories;
+    v.users[0].avatar.ai = ai;
+    v
+}
+
+/// The quads of the AI front block (none when nothing is in front).
+fn front_quads(f: &Frame) -> &[QuadVertex] {
+    let Some(front) = deco_commands(f)
+        .into_iter()
+        .find(|c| c.first_quad > users_command(f).first_quad)
+    else {
+        return &[];
+    };
+    let first = front.first_quad as usize * 4;
+    &f.quads[first..first + front.quad_count as usize * 4]
+}
+
+fn acc(id: &str) -> u32 {
+    Accessory::named(id).bit()
+}
+
+#[test]
+fn the_ai_hat_and_shades_give_way_to_the_contributors_accessories() {
+    let s = Settings::default();
+    let all = acc("crown") | acc("glasses") | acc("flower");
+    let mut d = decor(DecoKind::Hat.bit() | DecoKind::Shades.bit());
+    d.dynamic = 0;
+    let uv = |cell: DecoCell| [cell.uv()[0], cell.uv()[1]];
+    let alphas = |accessories: u32, ai: f32, s: &Settings| -> Vec<_> {
+        front_quads(&build(&wearing(accessories, ai, d), s))
+            .chunks(4)
+            .map(|v| (v[0].uv, v[0].colour[3]))
+            .collect()
+    };
+    // Without accessories, or before the AI envelope rises, the AI gear shows in full.
+    let full = [(uv(DecoCell::Shades), 0.8), (uv(DecoCell::Hat), 0.8)];
+    assert_eq!(alphas(0, 1.0, &s), full);
+    assert_eq!(alphas(all, 0.0, &s), full);
+    // While an accessory of their slot shows, even faintly, the hat and shades are not drawn: no ghost through it.
+    for ai in [0.05, 0.25, 0.5, 1.0] {
+        assert_eq!(
+            alphas(acc("glasses"), ai, &s),
+            [(uv(DecoCell::Hat), 0.8)],
+            "{ai}"
+        );
+        assert_eq!(
+            alphas(acc("crown"), ai, &s),
+            [(uv(DecoCell::Shades), 0.8)],
+            "{ai}"
+        );
+    }
+    // `no-eyewear` takes the eyewear slot and draws nothing: a crown in place of the default shades.
+    assert_eq!(
+        alphas(acc("crown") | acc("no-eyewear") | acc("flower"), 1.0, &s).len(),
+        0
+    );
+    assert_eq!(
+        alphas(acc("no-eyewear"), 1.0, &s),
+        [(uv(DecoCell::Hat), 0.8)]
+    );
+    // An accessory of another slot leaves them alone.
+    assert_eq!(alphas(acc("flower"), 1.0, &s), full);
+    // hide=avatars gives the slots back to the AI gear.
+    let hidden = Settings {
+        hide_avatars: true,
+        ..Settings::default()
+    };
+    assert_eq!(alphas(all, 1.0, &hidden), full);
+}
+
+#[test]
+fn the_halo_floats_over_a_shown_head_accessory() {
+    let s = Settings::default();
+    let mut d = decor(DecoKind::Halo.bit());
+    d.dynamic = 0;
+    let halo_top = |accessories: u32, ai: f32| {
+        let f = build(&wearing(accessories, ai, d), &s);
+        let back = deco_commands(&f)[0];
+        f.quads[back.first_quad as usize * 4].pos[1]
+    };
+    let plain = halo_top(0, 1.0);
+    let h = 20.0 * 512.0 / 384.0;
+    let lifted = halo_top(acc("beanie"), 1.0);
+    assert!(
+        (plain - lifted - HALO_LIFT * h).abs() < 1e-4,
+        "{plain} {lifted}"
+    );
+    // accessories elsewhere, or not shown yet, leave it alone
+    assert_eq!(halo_top(acc("bowtie"), 1.0), plain);
+    assert_eq!(halo_top(acc("crown"), 0.0), plain);
+    // half way in, half way up
+    let half = halo_top(acc("crown"), 0.5);
+    assert!(
+        (plain - half - 0.5 * HALO_LIFT * h).abs() < 1e-4,
+        "{plain} {half}"
+    );
+}

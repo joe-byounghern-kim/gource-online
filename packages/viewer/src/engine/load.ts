@@ -5,7 +5,7 @@
 // have not been built, so `vite build` works without them and the page can
 // say what is missing instead of failing to bundle.
 
-import type { EngineFactory, GourceWasmModule } from './types';
+import type { AvatarPreview, EngineFactory, GourceWasmModule } from './types';
 
 const modules = import.meta.glob('../wasm/gource_web.js');
 const MODULE_PATH = '../wasm/gource_web.js';
@@ -50,4 +50,14 @@ export async function loadEngine(mock: boolean): Promise<EngineFactory> {
   }
   const mod = await loadWasm();
   return { kind: 'wasm', createApp: (canvas) => new mod.GourceApp(canvas) };
+}
+
+/** The avatar preview (viewer#182) on `canvas`: the engine's, or with `mock` a placeholder that draws a sketch. */
+export async function createAvatarPreview(canvas: HTMLCanvasElement, mock: boolean): Promise<AvatarPreview> {
+  if (mock) {
+    const { MockAvatarPreview } = await import('./mock');
+    return new MockAvatarPreview(canvas);
+  }
+  const mod = await loadWasm();
+  return new mod.AvatarPreview(canvas);
 }

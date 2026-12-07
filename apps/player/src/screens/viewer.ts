@@ -8,12 +8,22 @@ import '../styles/viewer.css';
 import { append, h, icon } from '../dom';
 import { parseStatus, type EngineStatus, type GourceApp, type GourceViewerElement } from '@gource-online/viewer';
 import { formatBytes, formatCount } from '../format';
-import { OPTION_DEFS, OPTIONS_BY_NAME, RESTART_OPTIONS, normaliseValue } from '@gource-online/viewer/options';
+import { OPTION_DEFS, OPTIONS_BY_NAME, RESTART_OPTIONS, isDefault, normaliseValue } from '@gource-online/viewer/options';
 import { prRecordingLocked } from '../pr-mode';
 import { hostLabel, loadingFraction, type PlaybackState } from '../playback';
 import { ControlPanel } from '../ui/panel';
 import { AiSection } from '../ai/section';
 import { aiStartOptions, loadStoredAi, prefersReducedMotion } from '../ai/stored';
+import {
+  STYLE_OPTIONS,
+  loadStoredStyle,
+  storeStyle,
+  styleStartOptions,
+  styleValue,
+  withStyleHide,
+  type StyleChoice,
+  type StylePreset,
+} from '../style-presets';
 // F3 recording (./record/).
 import { RecordFeature } from '../record/feature';
 import type { RecordUrlParams } from '../record/options';
@@ -47,6 +57,8 @@ export interface ViewerOptions {
   host: string;
   /** Option values from the page URL (Gource names). */
   options: Record<string, string>;
+  /** The style the page's link names (`?preset=`): it wins over the viewer's remembered one (#183). */
+  style?: StyleChoice | null;
   /** Frozen recording settings use F3, never the live engine option API. */
   recordParams?: RecordUrlParams;
   /** Whether "Copy link" is offered (unset: yes). */
@@ -97,6 +109,11 @@ export class ViewerScreen {
   private readonly tools: HTMLElement;
   private readonly shareBtn: HTMLButtonElement;
   private readonly cleanups: Array<() => void> = [];
+  /**
+   * The viewer chose `decor-motion` (the link, a stored choice or the switch). Until then it follows the OS's
+   * reduced-motion setting, also when that changes during playback (AI-77).
+   */
+  private motionChosen: boolean;
   private statusTimer: number | undefined;
   private seeking = false;
   private lastStatus: EngineStatus | null = null;
@@ -111,9 +128,13 @@ export class ViewerScreen {
 
   constructor(opts: ViewerOptions) {
     this.opts = opts;
-    // F1: stored AI options fill in what the URL leaves out (the URL wins).
-    const aiStart = aiStartOptions(opts.options, loadStoredAi(), prefersReducedMotion());
-    for (const [k, v] of Object.entries(aiStart.options)) this.values.set(k, v);
+    // F1: stored AI options fill in what the URL leaves out (the URL wins). Under them, a style (#183): the link's, or
+    // the viewer's last choice when the URL sets no style option.
+    const stored = loadStoredAi();
+    const aiStart = aiStartOptions(opts.options, stored, prefersReducedMotion());
+    this.motionChosen = opts.options['decor-motion'] !== undefined || (stored.options['decor-motion'] ?? '') !== '';
+    const start = styleStartOptions(aiStart.options, opts.style ?? null, loadStoredStyle());
+    for (const [k, v] of Object.entries(start)) this.values.set(k, v);
     this.ai = new AiSection({
       setOption: (name, value) => this.setOption(name, value),
       ...(opts.linkLength ? { linkLength: opts.linkLength } : {}),
@@ -139,6 +160,7 @@ export class ViewerScreen {
       {
         setOption: (name, value) => this.setOption(name, value),
         applyFilters: (values) => this.applyFilters(values),
+        applyStyle: (preset) => this.applyStyle(preset),
         section: (id) => (id === 'style' ? this.ai.el : null),
       },
       this.values,
@@ -255,7 +277,8 @@ export class ViewerScreen {
     this.engine = engine;
     this.view.attach(engine);
     for (const def of OPTION_DEFS) {
-      const value = this.values.get(def.name);
+      // An option whose player default is not the engine's (avatar-faces) is set even when the URL leaves it out.
+      const value = this.values.get(def.name) ?? (def.engineDefault !== undefined ? def.default : undefined);
       if (value === undefined) continue;
       try {
         engine.set_option(def.name, value);
@@ -269,10 +292,42 @@ export class ViewerScreen {
     this.ai.attach(engine);
     this.applyHide();
     this.notifyOptions();
+    this.followReducedMotion(engine);
+  }
+
+  /** While the viewer has not chosen `decor-motion`, a change of the OS's reduced-motion setting holds or frees the glow. */
+  private followReducedMotion(engine: GourceApp): void {
+    let media: MediaQueryList;
+    try {
+      media = window.matchMedia('(prefers-reduced-motion: reduce)');
+    } catch {
+      return;
+    }
+    const change = () => {
+      // A running recording keeps the snapshot it started from.
+      if (this.motionChosen || this.engine !== engine || this.recording) return;
+      const value = media.matches ? 'off' : 'full';
+      try {
+        engine.set_option('decor-motion', value);
+      } catch {
+        return;
+      }
+      // Not through setOption: the OS's setting is not the viewer's choice, so it is not stored.
+      this.values.set('decor-motion', value);
+      this.ai.setValue('decor-motion', value);
+      this.notifyOptions();
+    };
+    media.addEventListener?.('change', change);
+    this.cleanups.push(() => media.removeEventListener?.('change', change));
   }
 
   get attached(): GourceApp | null {
     return this.engine;
+  }
+
+  /** Whether the view starts, or is now, with `element` in `hide` (from the link, a style or the viewer's choice). */
+  hides(element: string): boolean {
+    return (this.values.get('hide') ?? '').split(',').includes(element);
   }
 
   private setOption(name: string, value: string): string | null {
@@ -287,6 +342,7 @@ export class ViewerScreen {
       return err instanceof Error ? err.message : String(err);
     }
     this.values.set(name, value);
+    if (name === 'decor-motion') this.motionChosen = true;
     if (effect === 'restart' && OPTIONS_BY_NAME.get(name)?.section !== 'filters') engine.restart();
     if (this.recording) engine.set_paused(true);
     if (name === 'seconds-per-day') this.syncSpeed();
@@ -388,7 +444,65 @@ export class ViewerScreen {
     return null;
   }
 
+  /**
+   * A style chosen in the panel (#183): every style option takes the style's value, else Gource's default, and
+   * `hide` keeps every element a style does not set. All or nothing, as the filters. The choice is remembered.
+   */
+  private applyStyle(preset: StylePreset | null): string | null {
+    const engine = this.engine;
+    if (!engine) return 'The engine is not running yet.';
+    const current = (name: string) => this.values.get(name) ?? OPTIONS_BY_NAME.get(name)?.default ?? '';
+    // What the engine has now, to put back exactly: an option the values leave out is at its default, and the font
+    // scale then Gource's automatic one (an explicit 1 stays 1).
+    const before = (name: string) => this.values.get(name) ?? (name === 'font-scale' ? '' : current(name));
+    const changes: Array<[string, string]> = [];
+    for (const name of STYLE_OPTIONS) {
+      const value = name === 'hide' ? withStyleHide(current(name), styleValue(preset, name)) : styleValue(preset, name);
+      if (normaliseValue(name, value) !== normaliseValue(name, current(name))) changes.push([name, value]);
+    }
+    if (this.recording && changes.some(([name, value]) => RESTART_OPTIONS.has(name) || prRecordingLocked(name, value, engine.get_option('hide') ?? ''))) {
+      return RECORDING_LOCKED;
+    }
+    // At its default the font scale is Gource's automatic one, which only an empty value brings back.
+    const engineValue = (name: string, value: string) => (name === 'font-scale' && isDefault(name, value) ? '' : value);
+    const applied: string[] = [];
+    for (const [name, value] of changes) {
+      try {
+        engine.set_option(name, engineValue(name, value));
+      } catch (err) {
+        for (const n of applied.reverse()) {
+          try {
+            engine.set_option(n, before(n));
+          } catch (restoreErr) {
+            console.warn(`Could not restore ${n}:`, restoreErr);
+          }
+        }
+        return err instanceof Error ? err.message : String(err);
+      }
+      applied.push(name);
+    }
+    for (const [name, value] of changes) this.panel.setValue(name, value);
+    if (applied.includes('hide')) {
+      // Gource hides the progress bar with the mouse: the engine's value is the one shown.
+      const hide = engine.get_option('hide') ?? current('hide');
+      this.panel.setValue('hide', hide);
+      this.ai.setValue('hide', hide);
+    }
+    // A default stays out of the values, as it does before anything is set (the font scale stays automatic).
+    for (const name of STYLE_OPTIONS) {
+      const value = this.values.get(name);
+      if (value !== undefined && isDefault(name, value)) this.values.delete(name);
+    }
+    if (this.recording) engine.set_paused(true);
+    this.syncSpeed();
+    this.applyHide();
+    storeStyle(preset?.id ?? 'default');
+    this.notifyOptions();
+    return null;
+  }
+
   private notifyOptions(): void {
+    this.panel.syncStyle();
     this.opts.onOptionsChanged(new Map(this.values));
   }
 

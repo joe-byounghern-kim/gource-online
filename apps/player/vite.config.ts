@@ -5,7 +5,9 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
 import { buildSourceRef, linkPreview, PUBLIC_REPO_URL } from './src/build-info';
-import { playerConfig, playerHeaders } from './src/headers';
+import { AVATAR_ASSET_DIR, AVATAR_ASSET_HEADERS, avatarCatalogueJson, headersFor, playerConfig, playerHeaders } from './src/headers';
+// The avatar static render files, generated from the GPL part sources at build time and never committed.
+import { staticAssets } from '../../scripts/avatars/build.mjs';
 
 // The player's handoff settings are fixed at build time (apps/player/README.md):
 //   GOURCE_PLAYER_SENDERS  pages that may hand it a log by postMessage, and embed it
@@ -36,6 +38,18 @@ function sourceRef(): string {
 /** The version of `npx gource-online` this player ships with, for the command on the start screen. */
 const CLI_VERSION: string = JSON.parse(readFileSync(new URL('../cli/package.json', import.meta.url), 'utf8')).version;
 
+let avatarCache: Map<string, Buffer> | null = null;
+/** The avatar files by path under /avatars/, built once per process. Their catalogue is the protocol's, byte for byte. */
+function avatarFiles(): Map<string, Buffer> {
+  if (!avatarCache) {
+    avatarCache = new Map([...staticAssets()].map(([path, data]) => [path, Buffer.from(data)]));
+    if (avatarCache.get('catalogue.json')!.toString('utf8') !== avatarCatalogueJson()) {
+      throw new Error('The avatar catalogue is stale: run node scripts/avatars/build.mjs.');
+    }
+  }
+  return avatarCache;
+}
+
 export default defineConfig(({ command }) => {
   const test = command === 'serve' || process.env.GOURCE_PLAYER_TEST_BUILD === '1';
   const config = playerConfig({
@@ -51,23 +65,33 @@ export default defineConfig(({ command }) => {
     generateBundle() {
       this.emitFile({ type: 'asset', fileName: '_headers', source: playerHeaders(config) });
       for (const [fileName, url] of files) this.emitFile({ type: 'asset', fileName, source: readFileSync(url) });
+      // The avatar files (viewer#182) for editors and static renders on other origins; `_headers` lets any page read them.
+      for (const [path, data] of avatarFiles()) this.emitFile({ type: 'asset', fileName: `${AVATAR_ASSET_DIR}/${path}`, source: data });
     },
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
-        const url = files.get((req.url ?? '').split('?')[0]!.slice(1));
+        const path = (req.url ?? '').split('?')[0]!.slice(1);
+        if (path.startsWith(`${AVATAR_ASSET_DIR}/`)) {
+          const data = avatarFiles().get(path.slice(AVATAR_ASSET_DIR.length + 1));
+          if (!data) return next();
+          for (const [name, value] of AVATAR_ASSET_HEADERS) {
+            if (value === null) res.removeHeader(name);
+            else res.setHeader(name, value);
+          }
+          res.setHeader('Content-Type', path.endsWith('.json') ? 'application/json' : 'image/png');
+          res.end(data);
+          return;
+        }
+        const url = files.get(path);
         if (!url) return next();
         res.end(readFileSync(url));
       });
     },
     // `vite preview` serves the build with the headers it was built with: its own _headers, as the static host does.
     configurePreviewServer(server) {
-      const file = resolve(server.config.root, server.config.build.outDir, '_headers');
-      const headers = readFileSync(file, 'utf8').split('\n').flatMap((line) => {
-        const match = /^ {2}([^:]+): (.+)$/.exec(line);
-        return match ? [[match[1]!, match[2]!] as const] : [];
-      });
-      server.middlewares.use((_req, res, next) => {
-        for (const [name, value] of headers) res.setHeader(name, value);
+      const file = readFileSync(resolve(server.config.root, server.config.build.outDir, '_headers'), 'utf8');
+      server.middlewares.use((req, res, next) => {
+        for (const [name, value] of headersFor(file, (req.url ?? '/').split('?')[0]!)) res.setHeader(name, value);
         next();
       });
     },

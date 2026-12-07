@@ -268,6 +268,19 @@ impl<B: Backend, C: Clock> Engine<B, C> {
         Ok(summary)
     }
 
+    /// A custom avatar for the user named `name` from outside the log (a
+    /// host's supplemental avatar data): `spec` is the text form of an
+    /// `avatar` meta value, read by the same parser. It wins over the log's
+    /// own spec for that name and lasts until the next [`Engine::begin_log`].
+    /// False when the text gives no avatar, the name has one supplied
+    /// already or the cap is reached.
+    pub fn supply_avatar(&mut self, name: &str, spec: &str) -> bool {
+        match gource_core::avatar::AvatarSpec::parse(spec).0 {
+            Some(spec) => self.log.set_supplied_avatar(name, spec),
+            None => false,
+        }
+    }
+
     /// The whole log has arrived: it becomes seekable.
     pub fn finish_log(&mut self, total_bytes: f64) {
         let total = if total_bytes.is_finite() && total_bytes > 0.0 {
@@ -591,6 +604,8 @@ impl<B: Backend, C: Clock> Engine<B, C> {
             files: s.files,
             users: s.users,
             dirs: s.dirs,
+            avatars: self.log.avatar_count(),
+            avatar_users: s.avatar_users,
             fps: t.fps,
             frame_ms: t.frame_ms,
             sim_ms: t.sim_ms,
@@ -807,6 +822,37 @@ mod tests {
         assert_eq!((s.ticks, s.time), (before.0, before.1));
         assert_eq!(e.backend().frames, before.2 + 1);
         assert_eq!(e.frame_data().viewport, [1600, 1200]);
+    }
+
+    /// Custom avatars (#182) arrive with the worker's batches; the status
+    /// counts them and the users drawn with one.
+    #[test]
+    fn avatars_arrive_in_batches_and_show_in_the_status() {
+        const AVATARS: &str = "1230000000|alice|A|/src/a.rs||avatar=v:1,acc:crown\n\
+                               1230000000|alice|A|/src/b.rs\n\
+                               1230086400|bob|M|/src/a.rs||avatar=v:1,tint:3366cc\n\
+                               1230172800|carol|D|/src/b.rs||avatar=v:7,acc:crown\n";
+        for chunk in [5, AVATARS.len()] {
+            let mut e = engine();
+            e.resize(640.0, 480.0, 1.0).unwrap();
+            e.begin_log();
+            for b in batches(AVATARS, chunk) {
+                e.append_batch(&b).unwrap();
+            }
+            e.finish_log(AVATARS.len() as f64);
+            assert_eq!(
+                e.status().avatars,
+                2,
+                "carol's spec is from a newer version"
+            );
+            for i in 0..60 {
+                e.frame(f64::from(i) * 16.0).unwrap();
+            }
+            assert!(e.status().avatar_users >= 1);
+            e.set_option("hide", "avatars").unwrap();
+            assert_eq!(e.status().avatar_users, 0);
+            assert_eq!(e.status().avatars, 2);
+        }
     }
 
     #[test]

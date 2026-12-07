@@ -4,7 +4,7 @@
 // player is built (vite.config.ts): the pages allowed to hand it a log, and
 // the origins it may download a log from.
 
-import { GOURCE_BASE_CSP, parsePlayerOrigins } from '@gource-online/protocol';
+import { AVATAR_CATALOGUE, GOURCE_BASE_CSP, parsePlayerOrigins } from '@gource-online/protocol';
 
 export interface PlayerConfig {
   /** Exact origins whose pages may hand the player a log by postMessage, and embed it. */
@@ -54,8 +54,59 @@ export function playerHeaderMap(config: PlayerConfig): Record<string, string> {
   };
 }
 
-/** The static host's `_headers` file (Cloudflare Pages and Netlify syntax). */
+/**
+ * Where the player serves the avatar files (viewer#182): the catalogue (`catalogue.json`), the base figure and
+ * every part as a grey+alpha PNG, for avatar editors and static renders on other origins. Public data, read without
+ * credentials: `/avatars/*` alone may be read and embedded by any page.
+ */
+export const AVATAR_ASSET_DIR = 'avatars';
+export const AVATAR_CATALOGUE_PATH = `${AVATAR_ASSET_DIR}/catalogue.json`;
+
+/** The avatar catalogue file: `AVATAR_CATALOGUE` of @gource-online/protocol as JSON, as scripts/avatars/build.mjs writes it. */
+export function avatarCatalogueJson(): string {
+  return `${JSON.stringify(AVATAR_CATALOGUE, null, 1)}\n`;
+}
+
+/**
+ * The headers of `/avatars/*`, in `_headers` order: the resource policy of every path is replaced, not joined (a host
+ * joins a header two rules set with a comma; `!` removes what an earlier rule set), and any page may read the files.
+ */
+export const AVATAR_ASSET_HEADERS: readonly (readonly [string, string | null])[] = Object.freeze([
+  ['Cross-Origin-Resource-Policy', null],
+  ['Cross-Origin-Resource-Policy', 'cross-origin'],
+  ['Access-Control-Allow-Origin', '*'],
+] as const);
+
+/**
+ * The static host's `_headers` file in Cloudflare Pages syntax: every path, then the avatar files. `! Name` (detach a
+ * header an earlier rule set) is Cloudflare's; Netlify's `_headers` has no such line, so a Netlify deployment would
+ * need the avatar files' `Cross-Origin-Resource-Policy` set another way.
+ */
 export function playerHeaders(config: PlayerConfig): string {
-  const lines = Object.entries(playerHeaderMap(config)).map(([name, value]) => `  ${name}: ${value}`);
-  return `/*\n${lines.join('\n')}\n`;
+  const block = (path: string, headers: readonly (readonly [string, string | null])[]) =>
+    `${path}\n${headers.map(([name, value]) => (value === null ? `  ! ${name}` : `  ${name}: ${value}`)).join('\n')}\n`;
+  return block('/*', Object.entries(playerHeaderMap(config))) + block(`/${AVATAR_ASSET_DIR}/*`, AVATAR_ASSET_HEADERS);
+}
+
+/**
+ * The headers `_headers` (as `playerHeaders` writes it) gives `path`, as the static host applies them: matching
+ * rules in file order (`/*` and `/dir/*` match by prefix), a header set twice joined with a comma, `! Name` removing
+ * what earlier rules set (Cloudflare Pages). What `vite preview` and the test servers serve.
+ */
+export function headersFor(file: string, path: string): [string, string][] {
+  const out = new Map<string, string>();
+  let applies = false;
+  for (const line of file.split('\n')) {
+    const detach = /^ {2}! (.+)$/.exec(line);
+    const header = /^ {2}([^:!][^:]*): (.+)$/.exec(line);
+    if (detach) {
+      if (applies) out.delete(detach[1]!);
+    } else if (header) {
+      if (applies) out.set(header[1]!, out.has(header[1]!) ? `${out.get(header[1]!)}, ${header[2]!}` : header[2]!);
+    } else if (line.trim() !== '') {
+      const rule = line.trim();
+      applies = rule.endsWith('/*') ? path.startsWith(rule.slice(0, -1)) : rule === path;
+    }
+  }
+  return [...out];
 }

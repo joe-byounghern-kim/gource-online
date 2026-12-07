@@ -18,8 +18,14 @@
 //! a commit carries one [`AttrSetId`], and each distinct set of
 //! [`Attribution`]s is kept once. Set 0 is the empty set; most logs have
 //! only that one.
+//!
+//! Custom avatars ([`crate::avatar`]) are a table beside the commits: the
+//! first valid [`AvatarSpec`] per user name, for at most [`MAX_AVATARS`]
+//! names, in first-seen order.
 
 use std::collections::HashMap;
+
+use crate::avatar::{AvatarSpec, MAX_AVATARS};
 
 /// Unix timestamp in seconds (Gource's `time_t`).
 pub type Timestamp = i64;
@@ -410,6 +416,13 @@ pub struct EventLog {
     attr_lookup: HashMap<Box<[Attribution]>, AttrSetId>,
     /// Commits per set id, entry 0 counting commits without attribution.
     attr_commit_counts: Vec<u32>,
+    /// Custom avatars per user name, in first-seen order.
+    avatars: Vec<(StrId, AvatarSpec)>,
+    /// Index into `avatars` per user name.
+    avatar_lookup: HashMap<StrId, u32>,
+    /// Custom avatars a host supplies beside the log, by user name: they
+    /// win over the log's own ([`EventLog::set_supplied_avatar`]).
+    supplied_avatars: HashMap<Box<str>, AvatarSpec>,
     total_bytes: u64,
     complete: bool,
 }
@@ -428,6 +441,9 @@ impl Default for EventLog {
             attr_sets: vec![(0, 0)],
             attr_lookup: HashMap::new(),
             attr_commit_counts: vec![0],
+            avatars: Vec::new(),
+            avatar_lookup: HashMap::new(),
+            supplied_avatars: HashMap::new(),
             total_bytes: 0,
             complete: false,
         }
@@ -531,6 +547,79 @@ impl EventLog {
     /// The length is [`EventLog::attr_set_count`].
     pub fn attr_commit_counts(&self) -> &[u32] {
         &self.attr_commit_counts
+    }
+
+    /// Give the user named `user` the custom avatar `spec`. The first spec
+    /// of a name wins; an invalid spec ([`AvatarSpec::is_valid`]), a name
+    /// that already has one, an unknown string id and a spec past
+    /// [`MAX_AVATARS`] are refused. Returns whether `spec` was stored.
+    pub fn set_avatar(&mut self, user: StrId, spec: AvatarSpec) -> bool {
+        if !spec.is_valid()
+            || user.0 as usize >= self.strings.len()
+            || self.avatars.len() >= MAX_AVATARS
+            || self.avatar_lookup.contains_key(&user)
+        {
+            return false;
+        }
+        self.avatar_lookup.insert(user, self.avatars.len() as u32);
+        self.avatars.push((user, spec));
+        true
+    }
+
+    /// The custom avatar the user named `user` is drawn with: the one
+    /// supplied beside the log for that name, else the log's own.
+    pub fn avatar(&self, user: StrId) -> Option<AvatarSpec> {
+        if !self.supplied_avatars.is_empty()
+            && let Some(spec) = self.supplied_avatars.get(self.str(user))
+        {
+            return Some(*spec);
+        }
+        self.logged_avatar(user)
+    }
+
+    /// The custom avatar the log itself gives the user named `user`.
+    pub fn logged_avatar(&self, user: StrId) -> Option<AvatarSpec> {
+        self.avatar_lookup
+            .get(&user)
+            .map(|&i| self.avatars[i as usize].1)
+    }
+
+    /// Give the user named `name` the custom avatar `spec` from outside the
+    /// log (a host's supplemental avatar data): it replaces any spec the
+    /// log gives that name, now or in later batches, and survives a
+    /// restart. The first supplied spec of a name wins; an invalid spec and
+    /// a spec past [`MAX_AVATARS`] supplied names are refused. Returns
+    /// whether `spec` was stored. The name need not be in the log yet.
+    pub fn set_supplied_avatar(&mut self, name: &str, spec: AvatarSpec) -> bool {
+        if !spec.is_valid()
+            || self.supplied_avatars.len() >= MAX_AVATARS
+            || self.supplied_avatars.contains_key(name)
+        {
+            return false;
+        }
+        self.supplied_avatars.insert(name.into(), spec);
+        true
+    }
+
+    /// Names with a supplied custom avatar.
+    pub fn supplied_avatar_count(&self) -> usize {
+        self.supplied_avatars.len()
+    }
+
+    /// Names with a custom avatar in the log itself.
+    pub fn avatar_count(&self) -> usize {
+        self.avatars.len()
+    }
+
+    /// Changes whenever a custom avatar is added, from the log or supplied:
+    /// users look theirs up again then.
+    pub fn avatar_revision(&self) -> usize {
+        self.avatars.len() + self.supplied_avatars.len()
+    }
+
+    /// Every custom avatar with its user name, in first-seen order.
+    pub fn avatars(&self) -> &[(StrId, AvatarSpec)] {
+        &self.avatars
     }
 
     /// Append a commit. Commits without changes are ignored, as in Gource.
@@ -962,5 +1051,46 @@ mod tests {
         }
         assert_eq!(last, AttrSetId::NONE);
         assert_eq!(log.attr_set_count(), MAX_ATTR_SETS + 1);
+    }
+
+    #[test]
+    fn the_avatar_table_keeps_the_first_valid_spec_per_user_up_to_its_cap() {
+        use crate::avatar::Accessory;
+
+        let mut log = EventLog::new();
+        let jane = log.intern("jane");
+        let crown = AvatarSpec {
+            accessories: Accessory::named("crown").bit(),
+            ..AvatarSpec::default()
+        };
+        let tinted = AvatarSpec {
+            tint: Some([1, 2, 3]),
+            ..AvatarSpec::default()
+        };
+        assert_eq!(log.avatar(jane), None);
+        assert!(log.set_avatar(jane, crown));
+        assert!(!log.set_avatar(jane, tinted), "the first spec wins");
+        assert_eq!(log.avatar(jane), Some(crown));
+        // empty or invalid specs and unknown string ids are refused
+        let bob = log.intern("bob");
+        assert!(!log.set_avatar(bob, AvatarSpec::default()));
+        let two_hats = AvatarSpec {
+            accessories: Accessory::named("crown").bit() | Accessory::named("beanie").bit(),
+            ..AvatarSpec::default()
+        };
+        assert!(!log.set_avatar(bob, two_hats));
+        assert!(!log.set_avatar(StrId(99), crown));
+        assert_eq!(log.avatars(), &[(jane, crown)]);
+
+        // a clone (the recorder's copy) has the same table
+        assert_eq!(log.clone().avatar(jane), Some(crown));
+
+        for i in 1..MAX_AVATARS {
+            let user = log.intern(&format!("u{i}"));
+            assert!(log.set_avatar(user, tinted));
+        }
+        assert_eq!(log.avatar_count(), MAX_AVATARS);
+        assert!(!log.set_avatar(bob, tinted), "the table is full");
+        assert_eq!(log.avatar(bob), None);
     }
 }

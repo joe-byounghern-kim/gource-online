@@ -3,6 +3,7 @@
 
 //! Sink that appends parsed commits to an [`EventLog`].
 
+use gource_core::avatar::AvatarSpec;
 use gource_core::events::{
     AttrKind, AttrSetId, Attribution, ChangeEvent, ChangeKind, EventLog, FileChange,
     MAX_SET_ENTRIES, PrChangeRecord, PrLogUpdate, StrId,
@@ -18,7 +19,8 @@ const INLINE_CHANGES: usize = 32;
 /// The username is interned first, then the agent id and model of each
 /// attribution in set order, then the file names in order, so the string
 /// ids (and set ids) are the same as the ones a [`crate::BatchEncoder`]
-/// hands out for the same commits.
+/// hands out for the same commits. A custom avatar interns its username
+/// when it arrives, which is right before its commit.
 pub struct EventLogSink<'a> {
     pub log: &'a mut EventLog,
 }
@@ -62,6 +64,11 @@ fn intern_attrs(log: &mut EventLog, commit: &ParsedCommit<'_>) -> AttrSetId {
 impl CommitSink for EventLogSink<'_> {
     fn pr_log(&mut self, update: PrLogUpdate) {
         self.log.update_pr_log(update);
+    }
+
+    fn avatar(&mut self, user: &str, spec: AvatarSpec) {
+        let user = self.log.intern(user);
+        self.log.set_avatar(user, spec);
     }
 
     fn commit_pr(&mut self, commit: &ParsedCommit<'_>, records: &[ParsedPrChange<'_>]) {

@@ -57,6 +57,17 @@
 /* The start screen has its own button; the bar's is for the states without it. */
 .player:is([data-state='idle'], [data-state='failed']) .player-open { display: none; }
 .player-file-input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+/* Avatar data on its way: the slot keeps its place for the whole loading state, shown or not. */
+.player-avatars {
+  display: none;
+  align-items: center;
+  gap: 12px;
+  min-height: 38px;
+  margin-top: 12px;
+  color: var(--text-2);
+}
+.player[data-state='loading'] .player-avatars { display: flex; }
+.player-avatars[data-shown='false'] { visibility: hidden; }
 .player-banner {
   margin: 20px 0 0;
   padding: 10px 14px;
