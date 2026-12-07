@@ -28,9 +28,12 @@
 //! Keys: `ai` (credits, `co` = assisted, `au` = agent author), `ev` (what
 //! the line stands for when it is not a commit's change: `pr-opened`,
 //! `pr-merged`, `pr-closed`; [`ChangeEvent`]; an unknown value, from a
-//! newer writer, reads as a commit change), `bot` (reserved for generic
-//! automation, read and validated but not used yet), `cid` (reserved for
-//! claimed styles), `x-*` (private, ignored unread).
+//! newer writer, reads as a commit change), `avatar` (the line's user's
+//! custom avatar, [`AvatarSpec`]: `avatar=v:2,tint:3366cc,acc:crown+glasses,top:curly`;
+//! the first valid one per user name wins, a malformed one is a `bad_meta`),
+//! `bot` (reserved for generic automation, read and validated but not used
+//! yet), `cid` (reserved for claimed styles), `x-*` (private, ignored
+//! unread).
 //!
 //! Limits: the whole field at most [`MAX_META_BYTES`] bytes, at most
 //! [`MAX_PAIRS`] pairs and [`MAX_CREDITS`] credits per `ai` (more are not
@@ -55,6 +58,7 @@
 use std::fmt::Write as _;
 
 use gource_core::agents;
+use gource_core::avatar::AvatarSpec;
 use gource_core::events::{
     AttrKind, ChangeEvent, ChangeKind, PrCompleteness, PrLogMetadata, PrLogUpdate, PrState,
     is_pr_label,
@@ -109,6 +113,14 @@ pub fn parse_event(field: &[u8]) -> ChangeEvent {
     reader.event()
 }
 
+/// The custom avatar of a meta field (its `avatar` pair) and the number of
+/// problems found in the whole field (each one a `bad_meta`).
+pub fn parse_avatar(field: &[u8]) -> (Option<AvatarSpec>, u64) {
+    let mut reader = MetaReader::default();
+    let bad = reader.read(field, &mut OwnedAttrs::default());
+    (reader.take_avatar(), bad)
+}
+
 /// Reusable state for reading meta fields without allocating per line.
 #[derive(Debug, Default)]
 pub(crate) struct MetaReader {
@@ -118,6 +130,8 @@ pub(crate) struct MetaReader {
     bytes: Vec<u8>,
     /// The `ev` value of the field read last.
     event: ChangeEvent,
+    /// The `avatar` value of the field read last, when valid.
+    avatar: Option<AvatarSpec>,
     pr: Option<OwnedPrLifecycle>,
     rejected_pr: bool,
     coverage: Option<PrLogUpdate>,
@@ -174,6 +188,7 @@ impl MetaReader {
         kind: Option<ChangeKind>,
     ) -> u64 {
         self.event = ChangeEvent::Commit;
+        self.avatar = None;
         self.pr = None;
         self.rejected_pr = false;
         self.coverage = None;
@@ -229,6 +244,11 @@ impl MetaReader {
                     }
                     true
                 }),
+                b"avatar" => self.decode(value, false).is_some_and(|(s, e)| {
+                    let (spec, malformed) = AvatarSpec::parse(&self.decoded[s..e]);
+                    self.avatar = spec;
+                    !malformed
+                }),
                 b"bot" => self.decode(value, false).is_some_and(|(s, e)| {
                     // Reserved for generic automation (a later milestone):
                     // validated, not used.
@@ -246,6 +266,11 @@ impl MetaReader {
     /// The `ev` value of the field read last.
     pub(crate) fn event(&self) -> ChangeEvent {
         self.event
+    }
+
+    /// The valid `avatar` value of the field read last.
+    pub(crate) fn take_avatar(&mut self) -> Option<AvatarSpec> {
+        self.avatar.take()
     }
 
     pub(crate) fn take_pr(&mut self) -> Option<OwnedPrLifecycle> {

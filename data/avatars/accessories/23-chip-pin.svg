@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="204 304 72 72" data-slot="chest" data-colour="5ad1c8">
+  <title>Chip pin</title>
+  <rect x="220" y="320" width="40" height="40" rx="6" fill="#efefef"/>
+  <rect x="230" y="330" width="20" height="20" rx="3" fill="#8c8c8c"/>
+  <path d="M228 314 L228 320 M240 314 L240 320 M252 314 L252 320 M228 360 L228 366 M240 360 L240 366 M252 360 L252 366 M214 328 L220 328 M214 340 L220 340 M214 352 L220 352 M260 328 L266 328 M260 340 L266 340 M260 352 L266 352" fill="none" stroke="#efefef" stroke-width="4" stroke-linecap="round"/>
+</svg>

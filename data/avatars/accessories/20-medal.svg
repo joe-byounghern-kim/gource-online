@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="96 296 68 96" data-slot="chest" data-colour="e2b53a">
+  <title>Medal</title>
+  <path d="M108 300 L124 300 L136 340 L124 344 Z" fill="#a8a8a8"/>
+  <path d="M152 300 L136 300 L124 340 L136 344 Z" fill="#c8c8c8"/>
+  <circle cx="130" cy="358" r="22" fill="#f2f2f2"/>
+  <circle cx="130" cy="358" r="14" fill="none" stroke="#b0b0b0" stroke-width="4"/>
+  <path d="M130 350 L133 356 L139 357 L134 361 L136 367 L130 364 L124 367 L126 361 L121 357 L127 356 Z" fill="#9a9a9a"/>
+</svg>

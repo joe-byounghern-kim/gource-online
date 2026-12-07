@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="110 120 160 75" data-colour="ffffff">
+  <title>Focused</title>
+  <ellipse cx="152" cy="164" rx="9" ry="10" fill="#262626"/>
+  <path d="M135 142 L169 150" fill="none" stroke="#262626" stroke-width="7" stroke-linecap="round"/>
+  <ellipse cx="225" cy="164" rx="9" ry="10" fill="#262626"/>
+  <path d="M208 150 L242 142" fill="none" stroke="#262626" stroke-width="7" stroke-linecap="round"/>
+</svg>

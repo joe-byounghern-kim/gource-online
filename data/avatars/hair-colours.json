@@ -1,0 +1,62 @@
+[
+  {
+    "id": "black",
+    "name": "Black",
+    "colour": "3c3a3a"
+  },
+  {
+    "id": "dark-brown",
+    "name": "Dark brown",
+    "colour": "5e3b26"
+  },
+  {
+    "id": "brown",
+    "name": "Brown",
+    "colour": "8f5d32"
+  },
+  {
+    "id": "auburn",
+    "name": "Auburn",
+    "colour": "a8442a"
+  },
+  {
+    "id": "ginger",
+    "name": "Ginger",
+    "colour": "dc7a33"
+  },
+  {
+    "id": "blonde",
+    "name": "Blonde",
+    "colour": "ecc66e"
+  },
+  {
+    "id": "platinum",
+    "name": "Platinum",
+    "colour": "f1e9cf"
+  },
+  {
+    "id": "grey",
+    "name": "Grey",
+    "colour": "a9a9ad"
+  },
+  {
+    "id": "blue",
+    "name": "Blue",
+    "colour": "4a86e8"
+  },
+  {
+    "id": "pink",
+    "name": "Pink",
+    "colour": "f27fb8"
+  },
+  {
+    "id": "green",
+    "name": "Green",
+    "colour": "4cb872"
+  },
+  {
+    "id": "purple",
+    "name": "Purple",
+    "colour": "9361db"
+  }
+]

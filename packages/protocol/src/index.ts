@@ -4,6 +4,8 @@ export * from './activity.js';
 export * from './activity-repository.js';
 export * from './analytics.js';
 export * from './api.js';
+export * from './avatar.js';
+export * from './avatar-catalogue.js';
 export * from './csp.js';
 export * from './features.js';
 export * from './git-log.js';

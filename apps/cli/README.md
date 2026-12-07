@@ -8,7 +8,7 @@ cd your-repository
 npx -y gource-online@<version>
 ```
 
-Pin the version you mean to run, such as `npx -y gource-online@0.2.0-beta.4`, or use the
+Pin the version you mean to run, such as `npx -y gource-online@0.2.0-beta.5`, or use the
 `beta` dist-tag (`npx -y gource-online@beta`); the player's start screen shows the command
 with the version it belongs to.
 
@@ -24,7 +24,7 @@ read, a green dot while the server runs:
 
 ```
 
-  ◆ Gource Online 0.2.0-beta.4
+  ◆ Gource Online 0.2.0-beta.5
 
   Your history stays on this computer.
   • Reads names, emails, dates, subjects and file paths, never file contents.
@@ -53,7 +53,7 @@ the counts updating in place. A `FORCE_COLOR` set by a CI service or a test runn
 codes to piped output. The link itself is never styled.
 
 ```
-gource-online 0.2.0-beta.4
+gource-online 0.2.0-beta.5
 
 Your history stays on this computer.
   - Reads names, emails, dates, subjects and file paths, never file contents.

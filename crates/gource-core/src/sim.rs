@@ -92,6 +92,7 @@ use glam::{Vec2, Vec3};
 
 use crate::action::{PR_CLOSED_COLOUR, PR_MERGED_COLOUR, RAction};
 use crate::arena::Arena;
+use crate::avatar::AvatarSpec;
 use crate::bounds::Bounds2D;
 use crate::camera::ZoomCamera;
 use crate::datefmt::format_time;
@@ -110,6 +111,8 @@ use crate::vectors::{cpp_max, cpp_min, rotate_vec2};
 use crate::view::{SceneView, TextRange};
 
 mod attr;
+#[cfg(test)]
+mod avatar_tests;
 mod extract;
 mod input;
 #[cfg(test)]
@@ -140,6 +143,9 @@ pub struct SimStatus {
     pub commits_processed: usize,
     pub files: usize,
     pub users: usize,
+    /// Users drawn with a custom avatar now (0 with `hide=avatars` or
+    /// `hide=users`).
+    pub avatar_users: usize,
     pub dirs: usize,
     pub days_per_second: f32,
 }
@@ -294,6 +300,9 @@ pub struct Simulation {
     /// `file_idle_time` before `--file-idle-time-at-end` replaced it.
     base_file_idle_time: Option<f32>,
     seen_strings: usize,
+    /// [`EventLog::avatar_count`] when users last looked up their custom
+    /// avatars.
+    seen_avatars: usize,
 
     // --- time ---
     max_tick_rate: f32,
@@ -423,6 +432,7 @@ impl Simulation {
             app_finished: false,
             base_file_idle_time: None,
             seen_strings: 0,
+            seen_avatars: 0,
             max_tick_rate: (1.0f64 / 60.0) as f32,
             runtime: 0.0,
             currtime: 0,
@@ -826,6 +836,9 @@ impl Simulation {
             self.restart(log);
         }
         self.seen_strings = log.string_count();
+        if log.avatar_revision() != self.seen_avatars {
+            self.resolve_avatars(log);
+        }
 
         let mut scaled_dt = cpp_min(dt, self.max_tick_rate);
 
@@ -958,6 +971,14 @@ impl Simulation {
             commits_processed: next,
             files: self.tree.file_count(),
             users: self.user_map.len(),
+            avatar_users: if self.settings.hide_users {
+                0
+            } else {
+                self.user_map
+                    .values()
+                    .filter(|&&u| self.users[u].shown_avatar(&self.settings).is_some())
+                    .count()
+            },
             dirs: self.tree.dir_count(),
             days_per_second: self.settings.days_per_second,
         }
@@ -1652,7 +1673,7 @@ impl Simulation {
         let user = match self.user_map.get(username) {
             Some(&u) => u,
             None => {
-                let u = self.add_user(username, log_id);
+                let u = self.add_user(username, log_id, log.avatar(log_id));
                 let highlighted = self.settings.highlight_all_users
                     || self
                         .settings
@@ -1698,8 +1719,19 @@ impl Simulation {
         self.users[user].add_action(action.with_attr(attr.0));
     }
 
+    /// Look every user's custom avatar up again: a spec can arrive in a
+    /// later batch than the user's first commit while the log streams in,
+    /// and a host can supply one beside the log.
+    fn resolve_avatars(&mut self, log: &EventLog) {
+        self.seen_avatars = log.avatar_revision();
+        for (_, user) in self.users.iter_mut() {
+            // A log's spec never changes once set, and a supplied one wins.
+            user.avatar = log.avatar(user.log_id);
+        }
+    }
+
     /// `Gource::addUser`.
-    fn add_user(&mut self, username: &str, log_id: StrId) -> UserId {
+    fn add_user(&mut self, username: &str, log_id: StrId, avatar: Option<AvatarSpec>) -> UserId {
         let bounds = self.tree.dir_bounds();
         let pos = if bounds.area() > 0.0 {
             bounds.centre()
@@ -1710,7 +1742,7 @@ impl Simulation {
         let tagid = self.tag_seq;
         self.tag_seq += 1;
 
-        let user = RUser::new(
+        let mut user = RUser::new(
             username,
             log_id,
             pos,
@@ -1718,6 +1750,7 @@ impl Simulation {
             &self.settings,
             self.tree.hash_seed,
         );
+        user.avatar = avatar;
         let id = self.users.insert(user);
 
         self.user_map.insert(username.to_string(), id);

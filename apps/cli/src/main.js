@@ -27,7 +27,8 @@ import { startServer } from './server.js';
  * @property {string} dist                 the bundled player (apps/player/dist)
  * @property {(url: string) => Promise<boolean>} open
  * @property {typeof readHistory} read
- * @property {() => Promise<Stop>} stopped starts listening for Ctrl+C; resolves with the signal when the user stops the command
+ * @property {() => Promise<Stop> & { echoed?(): Promise<void> }} stopped starts listening for Ctrl+C; resolves with the
+ *   signal when the user stops the command. `echoed()` resolves once a repeat of that signal would no longer be an echo.
  * @property {(signal: Stop) => void} interrupted ends the process by `signal`, once its last line is written
  */
 
@@ -55,19 +56,23 @@ const ECHO_MS = 500;
  * process at once: before its last line, and by the signal instead of with a status. So the repeat that follows at
  * once is ignored and the command ends in its own time. A later one is a person asking again, and ends it there.
  *
+ * `echoed()` resolves `ECHO_MS` after the first signal: a command that ends by itself waits for it, because while a
+ * process exits Node stops listening, and an echo that comes then (npm's, or one a busy machine delivers late) would
+ * end it by the signal after all.
+ *
  * `end(signal)` stops listening and ends the process by that signal, as if nobody had listened: a shell then sees a
  * command that the key ended, and a script stops there instead of going on. Windows sends no such signal; there the
  * caller's status says it (130).
  * @param {SignalTarget} [proc]
  * @param {() => number} [now]
- * @returns {Promise<Stop> & { end(signal: Stop): void }}
+ * @returns {Promise<Stop> & { end(signal: Stop): void, echoed(): Promise<void> }}
  */
 export function stopSignal(proc = process, now = Date.now) {
   /** @type {number | null} */
   let first = null;
   /** @type {(signal: Stop) => void} */
   let done = () => {};
-  const listening = /** @type {Promise<Stop> & { end(signal: Stop): void }} */ (new Promise((resolve) => (done = resolve)));
+  const listening = /** @type {Promise<Stop> & { end(signal: Stop): void, echoed(): Promise<void> }} */ (new Promise((resolve) => (done = resolve)));
   /** @param {Stop} signal */
   const heard = (signal) => {
     if (first === null) {
@@ -84,6 +89,11 @@ export function stopSignal(proc = process, now = Date.now) {
     proc.off('SIGINT', onInt);
     proc.off('SIGTERM', onTerm);
     if (proc.platform !== 'win32') proc.kill(proc.pid, signal);
+  };
+  listening.echoed = async () => {
+    await listening;
+    const left = ECHO_MS - (now() - /** @type {number} */ (first));
+    if (left > 0) await new Promise((resolve) => setTimeout(resolve, left));
   };
   proc.on('SIGINT', onInt);
   proc.on('SIGTERM', onTerm);
@@ -236,6 +246,8 @@ export async function main(argv, overrides = {}) {
   await stopped;
   await server.close();
   report.stopped();
+  // Still listening while a repeat could be the first signal's echo, so the command ends with its status.
+  await stopped.echoed?.();
   return 0;
 }
 

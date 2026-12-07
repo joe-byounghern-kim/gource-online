@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="110 120 160 75" data-colour="ffffff">
+  <title>Sparkle</title>
+  <ellipse cx="152" cy="160" rx="14" ry="16" fill="#262626"/>
+  <circle cx="157" cy="154" r="5" fill="#ffffff"/>
+  <circle cx="147" cy="166" r="2.5" fill="#ffffff"/>
+  <ellipse cx="225" cy="160" rx="14" ry="16" fill="#262626"/>
+  <circle cx="230" cy="154" r="5" fill="#ffffff"/>
+  <circle cx="220" cy="166" r="2.5" fill="#ffffff"/>
+</svg>

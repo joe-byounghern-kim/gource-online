@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="68 4 242 140" data-slot="head" data-colour="3e7cd6">
+  <title>Beanie</title>
+  <circle cx="188" cy="24" r="16" fill="#f0f0f0"/>
+  <path d="M70.6 142.6 A118.5 118.5 0 0 1 306.4 142.6 Z" fill="#dcdcdc"/>
+  <path d="M110 118 Q122 80 155 44" fill="none" stroke="#b4b4b4" stroke-width="5" stroke-linecap="round"/>
+  <path d="M149 118 Q155 80 171.5 44" fill="none" stroke="#b4b4b4" stroke-width="5" stroke-linecap="round"/>
+  <path d="M188 118 Q188 80 188 44" fill="none" stroke="#b4b4b4" stroke-width="5" stroke-linecap="round"/>
+  <path d="M227 118 Q221 80 204.5 44" fill="none" stroke="#b4b4b4" stroke-width="5" stroke-linecap="round"/>
+  <path d="M266 118 Q254 80 221 44" fill="none" stroke="#b4b4b4" stroke-width="5" stroke-linecap="round"/>
+  <rect x="74" y="104" width="229" height="30" rx="14" fill="#f6f6f6"/>
+  <path d="M90 119 L288 119" fill="none" stroke="#c8c8c8" stroke-width="4"/>
+</svg>

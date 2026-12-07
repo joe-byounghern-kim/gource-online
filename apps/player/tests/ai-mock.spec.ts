@@ -133,6 +133,29 @@ test.describe('Contributors & AI (mock)', () => {
     await expect(again.locator('#opt-decor-motion')).toBeChecked();
   });
 
+  test('until the viewer chooses, the OS reduced-motion setting holds the glow steady, also when it changes during playback', async ({ page }) => {
+    await openSample(page);
+    const motion = async () => (await setOptionCalls(page)).filter(([name]) => name === 'decor-motion').map(([, value]) => value);
+    const before = (await motion()).length;
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await expect.poll(async () => (await motion()).slice(before)).toEqual(['off']);
+    const section = await openSection(page);
+    await expect(section.locator('#opt-decor-motion')).toBeChecked();
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await expect.poll(async () => (await motion()).slice(before)).toEqual(['off', 'full']);
+    await expect(section.locator('#opt-decor-motion')).not.toBeChecked();
+    // Not a choice of the viewer's: nothing is stored.
+    expect(await page.evaluate(() => JSON.stringify(localStorage)).then((t) => t.includes('decor-motion'))).toBe(false);
+
+    // A choice (here, the link's) wins over the OS from then on.
+    await page.goto(playing(SAMPLE, { 'decor-motion': 'full' }));
+    await expect(page.locator('[data-screen="viewer"]')).toBeVisible();
+    const chosen = (await motion()).length;
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.waitForTimeout(300);
+    expect((await motion()).slice(chosen)).toEqual([]);
+  });
+
   test('the AI filter radios work from the keyboard', async ({ page }) => {
     await openSample(page);
     const section = await openSection(page);

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="104 130 168 62" data-slot="eyewear" data-colour="2a2a33" data-rim="0">
+  <title>Glasses</title>
+  <circle cx="152" cy="161" r="25" fill="#ffffff" fill-opacity="0.18" stroke="#ffffff" stroke-width="7"/>
+  <circle cx="225" cy="161" r="25" fill="#ffffff" fill-opacity="0.18" stroke="#ffffff" stroke-width="7"/>
+  <path d="M177 158 Q188 150 200 158" fill="none" stroke="#ffffff" stroke-width="6" stroke-linecap="round"/>
+</svg>

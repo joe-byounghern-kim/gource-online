@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="110 120 160 75" data-colour="ffffff">
+  <title>Wide</title>
+  <circle cx="152" cy="160" r="21" fill="#fafafa" stroke="#262626" stroke-width="4"/>
+  <circle cx="152" cy="160" r="6" fill="#262626"/>
+  <circle cx="225" cy="160" r="21" fill="#fafafa" stroke="#262626" stroke-width="4"/>
+  <circle cx="225" cy="160" r="6" fill="#262626"/>
+</svg>

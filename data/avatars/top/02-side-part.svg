@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="50 10 278 230" data-colour="hair">
+  <title>Side part</title>
+  <path d="M78.4 186.6 A114.5 114.5 0 1 1 298.6 186.6 Q290 140 268 124 Q236 104 196 108 Q170 110 150 98 Q128 122 108 140 Q92 156 84 184 Z" fill="#cfcfcf"/>
+  <path d="M150 98 Q170 110 196 108 Q236 104 268 124 Q240 118 206 122 Q172 124 150 110 Z" fill="#a6a6a6"/>
+  <path d="M152 50 Q150 76 150 98" fill="none" stroke="#8a8a8a" stroke-width="4" stroke-linecap="round"/>
+  <path d="M170 58 Q210 52 250 76 Q214 66 176 70 Z" fill="#efefef"/>
+</svg>

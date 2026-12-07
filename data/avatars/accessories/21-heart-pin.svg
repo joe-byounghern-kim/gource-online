@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="96 310 66 60" data-slot="chest" data-colour="e84a5f">
+  <title>Heart pin</title>
+  <path d="M129 362 Q100 342 104 324 Q110 310 129 324 Q148 310 154 324 Q158 342 129 362 Z" fill="#f2f2f2"/>
+  <path d="M114 324 Q118 318 124 322" fill="none" stroke="#ffffff" stroke-width="4" stroke-linecap="round"/>
+</svg>

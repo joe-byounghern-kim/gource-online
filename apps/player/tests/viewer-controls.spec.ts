@@ -204,6 +204,43 @@ test('a link restores settings into the engine and the panel', async ({ page }) 
   );
 });
 
+test('the Custom avatars switch turns custom avatars off and back on, and a link keeps it', async ({ page }) => {
+  await openViewer(page);
+  await page.getByRole('button', { name: 'Settings' }).click();
+  const panel = page.locator('#control-panel');
+  await panel.locator('details[data-section="visibility"]').evaluate((d) => ((d as HTMLDetailsElement).open = true));
+  const chip = panel.locator('label.toggle-chip', { hasText: 'Custom avatars' });
+  await expect(chip.locator('input')).not.toBeChecked();
+  await chip.click();
+  await expect.poll(() => link(page).get('o.hide')).toBe('avatars');
+  expect(await setOptionCalls(page)).toEqual(expect.arrayContaining([['hide', 'avatars']]));
+
+  await page.reload();
+  await expect(page.locator('[data-screen="viewer"]')).toBeVisible();
+  await expect.poll(() => page.evaluate(() => window.__gource?.app.get_option('hide'))).toBe('avatars');
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await panel.locator('details[data-section="visibility"]').evaluate((d) => ((d as HTMLDetailsElement).open = true));
+  await expect(chip.locator('input')).toBeChecked();
+  await chip.click();
+  await expect.poll(() => link(page).get('o.hide')).toBeNull();
+  expect(await page.evaluate(() => window.__gource?.app.get_option('hide'))).toBe('');
+});
+
+test('the player\'s default faces reach the engine without a link option, and a link turns them off', async ({ page }) => {
+  // The engine's own default is off (C++ Gource draws no faces); the player's is on, so it sets it unasked.
+  await openViewer(page);
+  expect(await setOptionCalls(page)).toContainEqual(['avatar-faces', 'true']);
+  const methods = (await engineCalls(page)).map((c) => c.method);
+  expect(methods.lastIndexOf('set_option')).toBeLessThan(methods.indexOf('begin_log'));
+  // The player's default is no link option.
+  expect(link(page).has('o.avatar-faces')).toBe(false);
+
+  await page.goto('about:blank');
+  await openViewer(page, { 'avatar-faces': 'false' });
+  const faces = (await setOptionCalls(page)).filter(([name]) => name === 'avatar-faces');
+  expect(faces).toEqual([['avatar-faces', 'false']]);
+});
+
 test('the pull request controls of a log never ask a server for anything, and their hide aliases agree', async ({ page }) => {
   let logReads = 0;
   let serverCalls = 0;

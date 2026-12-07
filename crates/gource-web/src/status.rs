@@ -20,6 +20,10 @@ pub struct EngineStatus {
     pub files: usize,
     pub users: usize,
     pub dirs: usize,
+    /// Users with a custom avatar in the log (`avatar=` specs).
+    pub avatars: usize,
+    /// Users drawn with their custom avatar now (0 with `hide=avatars`).
+    pub avatar_users: usize,
     pub fps: f64,
     pub frame_ms: f64,
     pub sim_ms: f64,
@@ -81,6 +85,8 @@ impl EngineStatus {
             ("files", self.files as f64),
             ("users", self.users as f64),
             ("dirs", self.dirs as f64),
+            ("avatars", self.avatars as f64),
+            ("avatar_users", self.avatar_users as f64),
             ("fps", self.fps),
             ("frame_ms", self.frame_ms),
             ("sim_ms", self.sim_ms),
@@ -160,6 +166,8 @@ mod tests {
             "files",
             "users",
             "dirs",
+            "avatars",
+            "avatar_users",
             "fps",
             "frame_ms",
             "sim_ms",

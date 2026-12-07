@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="70 30 252 110" data-slot="head" data-colour="e0483e">
+  <title>Cap</title>
+  <path d="M75.1 139.1 A114.5 114.5 0 0 1 301.9 139.1 Z" fill="#e8e8e8"/>
+  <path d="M188 40.5 L188 44.5 Q180 80 188 139.1" fill="none" stroke="#c0c0c0" stroke-width="4"/>
+  <path d="M186 118 Q260 104 316 126 Q296 140 240 134 Q206 130 186 132 Z" fill="#cfcfcf"/>
+  <circle cx="188" cy="42.5" r="7" fill="#f6f6f6"/>
+  <path d="M120 76 Q142 58 168 54" fill="none" stroke="#ffffff" stroke-width="7" stroke-linecap="round"/>
+</svg>

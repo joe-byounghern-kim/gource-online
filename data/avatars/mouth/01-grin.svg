@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="140 185 98 60" data-colour="ffffff">
+  <title>Grin</title>
+  <path d="M163 200 L215 200 Q214 230 189 230 Q164 230 163 200 Z" fill="#262626"/>
+  <path d="M166 202 L212 202 L211 210 Q189 213 167 210 Z" fill="#f4f4f4"/>
+  <ellipse cx="189" cy="223" rx="11" ry="5" fill="#8c8c8c"/>
+</svg>

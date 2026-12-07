@@ -8,7 +8,7 @@
 //! bytes to encoded event batches). The page drives the animation-frame
 //! loop and forwards DOM input; everything else happens here. Video
 //! recording adds `GourceRecorder`, `RecordPlanner` and `Mp4Muxer`
-//! ([`record`]).
+//! ([`record`]); an avatar editor's preview, `AvatarPreview` ([`preview`]).
 //!
 //! The bindings only exist on `wasm32`. The engine itself ([`engine`]) is
 //! generic over the backend and the clock, so it builds and is tested
@@ -18,6 +18,7 @@ pub mod ai;
 pub mod engine;
 pub mod input;
 pub mod parser;
+pub mod preview;
 pub mod record;
 pub mod status;
 
@@ -27,4 +28,4 @@ mod wasm;
 #[cfg(target_arch = "wasm32")]
 pub use record::wasm::{GourceRecorder, Mp4Muxer, WasmRecordPlanner};
 #[cfg(target_arch = "wasm32")]
-pub use wasm::{GourceApp, LogParser};
+pub use wasm::{AvatarPreview, GourceApp, LogParser};

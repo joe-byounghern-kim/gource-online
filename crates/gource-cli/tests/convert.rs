@@ -178,6 +178,26 @@ not-a-timestamp|zed|A|/skipped.rs
 }
 
 #[test]
+fn custom_avatars_keep_the_first_spec_per_user_and_stay_off_pull_request_lines() {
+    // jane's second spec would show nothing a reader of the input shows; bob's
+    // spec arrives on a PR event line and moves to his commit's code line.
+    let input = "\
+1|jane|A|/a||avatar=v:1,acc:crown
+2|jane|A|/b||avatar=v:1,tint:00ff00
+3|bob|A|/pulls/7||ev=pr-merged;avatar=v:1,acc:beanie
+3|bob|M|/src/b.rs
+";
+    let expected = "\
+1|jane|A|/a||avatar=v:2,acc:crown
+2|jane|A|/b
+3|bob|A|/pulls/7||ev=pr-merged
+3|bob|M|/src/b.rs||avatar=v:2,acc:beanie
+";
+    let run = run_with_stdin(["convert", "--from", "custom", "-", "-"], input.as_bytes()).ok();
+    assert_eq!(run.stdout, expected);
+}
+
+#[test]
 fn custom_to_custom_round_trips_every_fixture() {
     let dir = scratch("custom_to_custom_round_trips_every_fixture");
     for fixture in fixtures() {

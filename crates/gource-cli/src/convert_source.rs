@@ -279,6 +279,13 @@ impl<W: Write> Sink<W> {
     }
 }
 impl<W: Write> CommitSink for Sink<W> {
+    fn avatar(&mut self, user: &str, spec: gource_core::avatar::AvatarSpec) {
+        // A converted custom log keeps its custom avatars; a git source has
+        // none.
+        if self.config.is_none() {
+            self.inner.avatar(user, spec);
+        }
+    }
     fn commit(&mut self, commit: &ParsedCommit<'_>) {
         if self.config.is_some() {
             self.refuse();

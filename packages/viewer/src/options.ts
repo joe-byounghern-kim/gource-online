@@ -27,6 +27,11 @@ interface BaseDef {
   section: SectionId;
   /** Default value in Gource syntax. */
   default: string;
+  /**
+   * The engine's own default, when it differs from `default`: the engine keeps Gource's look, and a host applies
+   * `default` when it creates the engine (the player does in `ViewerScreen.attach`).
+   */
+  engineDefault?: string;
   hint?: string;
 }
 
@@ -78,8 +83,10 @@ export const HIDE_ELEMENTS = [
   'mouse',
   'root',
   'pull-requests',
-  // F1: AI decorations (capes, shades, halo, glow, badges); last, as in the engine.
+  // F1: AI decorations (capes, shades, halo, glow, badges); after Gource's own, as in the engine.
   'decorations',
+  // viewer#182: custom avatars (tint, parts, AI-only accessories) and default faces; last, as in the engine.
+  'avatars',
 ] as const;
 export type HideElement = (typeof HIDE_ELEMENTS)[number];
 
@@ -132,6 +139,8 @@ export const OPTION_DEFS: ReadonlyArray<OptionDef> = [
   { name: 'hide', label: 'Hide', section: 'visibility', kind: 'text', default: '' },
   { name: 'max-files', label: 'Displayed file limit', section: 'visibility', kind: 'text', default: '0', hint: 'Whole number. 0 means unlimited. Replays the downloaded history, without deleting acquired changes.' },
   { name: 'key', label: 'File extension key', section: 'visibility', kind: 'bool', default: 'false' },
+  // viewer#182: a face for every contributor, from their name; custom avatars from the log replace parts of it.
+  { name: 'avatar-faces', label: 'Avatar faces', section: 'visibility', kind: 'bool', default: 'true', engineDefault: 'false', hint: 'A face for every contributor, from their name. Avatars in the log replace parts of it.' },
   { name: 'hide-pull-requests', label: 'Show pull requests', section: 'visibility', kind: 'bool', invert: true, default: 'false', hint: 'Rebuilds this history without PR nodes or review-only contributors.' },
   { name: 'pr-flow-hud', label: 'Repository PR flow', section: 'visibility', kind: 'bool', default: 'false', hint: 'Open count and oldest replay-clock age, only with complete lifecycle coverage.' },
   { name: 'pull-request-style', label: 'Pull request style', section: 'visibility', kind: 'select', default: 'dim-highlight', choices: [{ value: 'dim-highlight', label: 'Dim open, highlight merged' }] },

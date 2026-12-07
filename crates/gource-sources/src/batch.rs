@@ -93,6 +93,41 @@
 //! appending any strings, sets, changes or coverage. Its validation uses bounded
 //! temporary decoded records; the unchanged v2 validation remains allocation-free.
 //!
+//! # Custom avatar wrapper, versions 4 and 5
+//!
+//! Custom avatars ([`gource_core::avatar`]) wrap an otherwise unchanged
+//! version 2 or 3 batch, so streams without avatars keep their exact bytes.
+//! The encoder writes version 5:
+//!
+//! ```text
+//! batch   = magic "GEB", version u8 5,
+//!           first_avatar  u32     avatars in the log before this batch
+//!           avatar_count  u32     1 or more
+//!           avatar_count * (
+//!             user:        varint  string id (may be new in the inner batch)
+//!             flags:       u8      bit 0: a tint follows; bit 1: parts follow;
+//!                                  bits 2-7: zero
+//!             [r, g, b]:   3 bytes, only with bit 0
+//!             accessories: u32     Accessory bit mask, at most one per slot
+//!             [parts:      5 bytes per PartSlot (0 unset, else 1 + index in
+//!                          the slot), then hair: 1 byte (0 unset, else
+//!                          1 + index), only with bit 1]
+//!           )
+//!           inner         a whole version 2 or 3 batch, header included
+//! ```
+//!
+//! Version 4 (custom avatars version 1) is still read as it was written:
+//! the same layout with `flags` bits 1-7 zero, no parts and a `u8`
+//! accessory mask holding only the first six accessories. Accessory bits
+//! are append-only, so those six keep their bits.
+//!
+//! The encoder sends each user's first valid avatar once, in arrival order,
+//! up to [`MAX_AVATARS`], the same rule as [`EventLog::set_avatar`].
+//! [`apply_batch`] checks `first_avatar` against the log, every entry (a
+//! valid spec, a user id below the inner batch's string limit, no user with
+//! an avatar already, the cap) and the whole inner batch before it changes
+//! anything; then it applies the inner batch and adds the avatars.
+//!
 //! String ids are global to the stream, not to the batch: the first string of
 //! the very first batch is id 0 and each batch continues where the previous
 //! one stopped (`first_string` is the number of strings sent before it).
@@ -129,8 +164,9 @@
 //! table for strings never seen before. Decoding allocates nothing besides
 //! what [`EventLog`] itself stores.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
+use gource_core::avatar::{AvatarSpec, MAX_AVATARS, PART_SLOTS};
 use gource_core::events::{
     AttrKind, AttrSetId, Attribution, ChangeEvent, ChangeKind, EventLog, FileChange, MAX_ATTR_SETS,
     MAX_SET_ENTRIES, PrAssociation, PrChangeRecord, PrCompleteness, PrLifecycle, PrLogCoverage,
@@ -197,6 +233,9 @@ pub fn encode_event_log(log: &EventLog) -> Vec<u8> {
             encoder.commit_pr(&parsed, &records);
         }
     }
+    for &(user, spec) in log.avatars() {
+        encoder.avatar(log.str(user), spec);
+    }
     encoder.take_batch()
 }
 
@@ -204,6 +243,19 @@ const MAGIC: [u8; 3] = *b"GEB";
 const VERSION: u8 = 2;
 const HEADER_LEN: usize = 32;
 const V3: u8 = 3;
+/// The avatar wrapper of custom avatars version 1 (`u8` accessories, no
+/// parts), read only.
+const V4: u8 = 4;
+/// The avatar wrapper the encoder writes.
+const V5: u8 = 5;
+/// The accessories version 4 could carry: the first six (crown to flower).
+const V4_ACCESSORIES: u8 = 0b11_1111;
+/// Magic, version, `first_avatar` and `avatar_count` (versions 4 and 5).
+const V4_HEADER_LEN: usize = 12;
+/// Avatar entry flag: a tint follows.
+const AVATAR_TINT: u8 = 0b1;
+/// Avatar entry flag: the part and hair bytes follow.
+const AVATAR_PARTS: u8 = 0b10;
 const MAX_PR_BYTES: usize = 512;
 
 /// `(kind code, agent string id, model string id + 1 or 0)`.
@@ -248,6 +300,10 @@ pub struct BatchEncoder {
     coverage: PrLogCoverage,
     coverage_dirty: bool,
     pr_nodes: HashMap<Box<str>, (u64, Box<str>, i64)>,
+    /// String ids of the users with a custom avatar, sent or pending.
+    avatar_users: HashSet<u32>,
+    /// Avatars of the current batch, in arrival order.
+    new_avatars: Vec<(u32, AvatarSpec)>,
 }
 
 impl BatchEncoder {
@@ -264,7 +320,7 @@ impl BatchEncoder {
     /// return now (0 when nothing is pending). Lets the caller flush once a
     /// batch is big enough.
     pub fn pending_bytes(&self) -> usize {
-        if self.commit_count == 0 && !self.coverage_dirty {
+        if self.is_empty() {
             0
         } else {
             let mut bytes =
@@ -277,8 +333,25 @@ impl BatchEncoder {
                     bytes += 1 + varint_len(len as u64) + len;
                 }
             }
+            if !self.new_avatars.is_empty() {
+                bytes += V4_HEADER_LEN;
+                for &(user, spec) in &self.new_avatars {
+                    let tint = if spec.tint.is_some() { 3 } else { 0 };
+                    let parts = if spec.parts != [0; PART_SLOTS] || spec.hair != 0 {
+                        PART_SLOTS + 1
+                    } else {
+                        0
+                    };
+                    bytes += varint_len(u64::from(user)) + 1 + 4 + tint + parts;
+                }
+            }
             bytes
         }
+    }
+
+    /// Nothing to send: no commit, coverage change or avatar.
+    fn is_empty(&self) -> bool {
+        self.commit_count == 0 && !self.coverage_dirty && self.new_avatars.is_empty()
     }
 
     /// Number of distinct strings interned so far.
@@ -289,13 +362,37 @@ impl BatchEncoder {
     /// Take the encoded batch (strings first seen since the last batch, then
     /// commits). Returns an empty vector when nothing is pending.
     pub fn take_batch(&mut self) -> Vec<u8> {
-        if self.commit_count == 0 && !self.coverage_dirty {
+        if self.is_empty() {
             return Vec::new();
         }
 
         let first_string = self.ids.len() as u32 - self.new_string_count;
         let first_set = self.sets.len() as u32 + 1 - self.new_set_count;
         let mut out = Vec::with_capacity(self.pending_bytes());
+        if !self.new_avatars.is_empty() {
+            let first_avatar = (self.avatar_users.len() - self.new_avatars.len()) as u32;
+            out.extend_from_slice(&MAGIC);
+            out.push(V5);
+            out.extend_from_slice(&first_avatar.to_le_bytes());
+            out.extend_from_slice(&(self.new_avatars.len() as u32).to_le_bytes());
+            for &(user, spec) in &self.new_avatars {
+                put_varint(&mut out, u64::from(user));
+                let parts = spec.parts != [0; PART_SLOTS] || spec.hair != 0;
+                out.push(
+                    if spec.tint.is_some() { AVATAR_TINT } else { 0 }
+                        | if parts { AVATAR_PARTS } else { 0 },
+                );
+                if let Some(rgb) = spec.tint {
+                    out.extend_from_slice(&rgb);
+                }
+                out.extend_from_slice(&spec.accessories.to_le_bytes());
+                if parts {
+                    out.extend_from_slice(&spec.parts);
+                    out.push(spec.hair);
+                }
+            }
+            self.new_avatars.clear();
+        }
         out.extend_from_slice(&MAGIC);
         out.push(if self.rich_stream { V3 } else { VERSION });
         for n in [
@@ -395,6 +492,17 @@ impl BatchEncoder {
 }
 
 impl CommitSink for BatchEncoder {
+    fn avatar(&mut self, user: &str, spec: AvatarSpec) {
+        // Mirrors `EventLogSink`: the name is interned whatever happens.
+        let user = self.intern(user);
+        if spec.is_valid()
+            && self.avatar_users.len() < MAX_AVATARS
+            && self.avatar_users.insert(user)
+        {
+            self.new_avatars.push((user, spec));
+        }
+    }
+
     fn pr_log(&mut self, update: PrLogUpdate) {
         let coverage = self.coverage.updated(update);
         self.coverage_dirty |= coverage != self.coverage;
@@ -682,6 +790,8 @@ pub struct BatchSummary {
     pub sets: u32,
     pub commits: u32,
     pub changes: u32,
+    /// Custom avatars added (avatar wrapper, version 4 or 5).
+    pub avatars: u32,
 }
 
 /// Malformed or out-of-sequence batch.
@@ -898,6 +1008,19 @@ pub fn apply_batch(log: &mut EventLog, bytes: &[u8]) -> Result<BatchSummary, Bat
         return err("bad magic");
     }
     let version = r.u8()?;
+    if version == V4 || version == V5 {
+        return apply_avatars(log, bytes, version);
+    }
+    apply_inner(log, bytes)
+}
+
+/// A version 2 or 3 batch: everything but the avatar wrapper.
+fn apply_inner(log: &mut EventLog, bytes: &[u8]) -> Result<BatchSummary, BatchError> {
+    let mut r = Reader::new(bytes);
+    if r.take(MAGIC.len())? != MAGIC {
+        return err("bad magic");
+    }
+    let version = r.u8()?;
     if version == V3 {
         return apply_v3(log, bytes);
     }
@@ -1055,7 +1178,113 @@ pub fn apply_batch(log: &mut EventLog, bytes: &[u8]) -> Result<BatchSummary, Bat
         sets: set_count,
         commits: commit_count,
         changes: change_count,
+        avatars: 0,
     })
+}
+
+/// The avatar wrapper (version 4 or 5): validate the entries against the
+/// log and the inner batch's header, apply the inner batch (all or
+/// nothing), then add the avatars, which cannot fail once validated.
+fn apply_avatars(
+    log: &mut EventLog,
+    bytes: &[u8],
+    version: u8,
+) -> Result<BatchSummary, BatchError> {
+    // Version 4 knows only the tint flag, and a one-byte accessory mask.
+    let known_flags = if version == V4 {
+        AVATAR_TINT
+    } else {
+        AVATAR_TINT | AVATAR_PARTS
+    };
+    let mut r = Reader::new(bytes);
+    r.take(4)?;
+    let first_avatar = r.u32_le()?;
+    let count = r.u32_le()?;
+    if first_avatar as usize != log.avatar_count() {
+        return Err(BatchError(format!(
+            "out of order: batch starts at avatar {first_avatar} but the log holds {}",
+            log.avatar_count()
+        )));
+    }
+    if count == 0 {
+        return err("avatar batch without avatars");
+    }
+    if u64::from(first_avatar) + u64::from(count) > MAX_AVATARS as u64 {
+        return err("too many avatars");
+    }
+    let mut entries = Vec::with_capacity(count as usize);
+    for _ in 0..count {
+        let user = r.varint_u32()?;
+        let flags = r.u8()?;
+        if flags & !known_flags != 0 {
+            return err("reserved avatar flag bits set");
+        }
+        let tint = if flags & AVATAR_TINT != 0 {
+            let c = r.take(3)?;
+            Some([c[0], c[1], c[2]])
+        } else {
+            None
+        };
+        let accessories = if version == V4 {
+            let mask = r.u8()?;
+            if mask & !V4_ACCESSORIES != 0 {
+                return err("unknown version 4 accessory");
+            }
+            u32::from(mask)
+        } else {
+            r.u32_le()?
+        };
+        let (parts, hair) = if flags & AVATAR_PARTS != 0 {
+            let p = r.take(PART_SLOTS + 1)?;
+            let mut parts = [0; PART_SLOTS];
+            parts.copy_from_slice(&p[..PART_SLOTS]);
+            (parts, p[PART_SLOTS])
+        } else {
+            ([0; PART_SLOTS], 0)
+        };
+        let spec = AvatarSpec {
+            tint,
+            accessories,
+            parts,
+            hair,
+        };
+        if !spec.is_valid() {
+            return err("invalid avatar");
+        }
+        entries.push((StrId(user), spec));
+    }
+
+    let inner = &bytes[r.pos..];
+    if inner.len() < HEADER_LEN
+        || inner[..MAGIC.len()] != MAGIC
+        || !matches!(inner[MAGIC.len()], VERSION | V3)
+    {
+        return err("avatar batch without a version 2 or 3 batch inside");
+    }
+    let field =
+        |at: usize| u32::from_le_bytes([inner[at], inner[at + 1], inner[at + 2], inner[at + 3]]);
+    // `first_string` and `string_count`; the inner batch checks the rest.
+    let Some(id_limit) = field(4).checked_add(field(16)) else {
+        return err("string ids overflow");
+    };
+    let mut users = HashSet::with_capacity(entries.len());
+    for &(user, _) in &entries {
+        if user.0 >= id_limit {
+            return err("avatar user id out of range");
+        }
+        if log.logged_avatar(user).is_some() || !users.insert(user) {
+            return err("second avatar for a user");
+        }
+    }
+
+    let mut summary = apply_inner(log, inner)?;
+    for (user, spec) in entries {
+        if !log.set_avatar(user, spec) {
+            return err("internal error: avatar validation mismatch");
+        }
+    }
+    summary.avatars = count;
+    Ok(summary)
 }
 
 fn bounded_section<'a>(r: &mut Reader<'a>) -> Result<Reader<'a>, BatchError> {
@@ -1349,5 +1578,6 @@ fn apply_v3(log: &mut EventLog, bytes: &[u8]) -> Result<BatchSummary, BatchError
         sets: set_count,
         commits: commit_count,
         changes: change_count,
+        avatars: 0,
     })
 }

@@ -8,6 +8,8 @@
 
 use std::io::{self, Write};
 
+use gource_core::avatar::AvatarSpec;
+
 use crate::{CommitSink, CustomLogWriter, ParsedCommit, ParsedPrChange};
 
 /// Passes writes on to `inner` and counts the bytes it accepted.
@@ -43,6 +45,11 @@ impl<W: Write> BoundedWriter<W> {
     /// What the meta field adds to the first line of a commit with AI
     /// credits: `|` and at most [`crate::meta::MAX_META_BYTES`] bytes.
     pub const META_OVERHEAD: u64 = 1 + crate::meta::MAX_META_BYTES as u64;
+    /// What a custom avatar adds to the line that carries it, which need not
+    /// be the line with the credits: `|avatar=` and at most
+    /// [`gource_core::avatar::MAX_AVATAR_BYTES`] bytes (the empty colour slot
+    /// is in [`Self::LINE_OVERHEAD`]).
+    pub const AVATAR_OVERHEAD: u64 = 1 + 7 + gource_core::avatar::MAX_AVATAR_BYTES as u64;
 
     pub fn new(out: W, max_bytes: u64) -> Self {
         BoundedWriter {
@@ -76,6 +83,10 @@ impl<W: Write> CommitSink for BoundedWriter<W> {
         self.writer.pr_log(update);
     }
 
+    fn avatar(&mut self, user: &str, spec: AvatarSpec) {
+        self.writer.avatar(user, spec);
+    }
+
     fn commit_pr(&mut self, commit: &ParsedCommit<'_>, records: &[ParsedPrChange<'_>]) {
         if self.exceeded || self.writer.error.is_some() {
             return;
@@ -98,11 +109,13 @@ impl<W: Write> CommitSink for BoundedWriter<W> {
             return;
         }
         let user = commit.username.len() as u64 + Self::LINE_OVERHEAD;
-        let meta = if commit.attrs.is_empty() {
-            0
-        } else {
-            Self::META_OVERHEAD
-        };
+        let mut meta = 0;
+        if !commit.attrs.is_empty() {
+            meta += Self::META_OVERHEAD;
+        }
+        if self.writer.avatar_pending(commit.username) {
+            meta += Self::AVATAR_OVERHEAD;
+        }
         let bound: u64 = meta
             + commit
                 .files

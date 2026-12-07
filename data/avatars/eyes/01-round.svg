@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="110 120 160 75" data-colour="ffffff">
+  <title>Round</title>
+  <circle cx="152" cy="160" r="17" fill="#fafafa" stroke="#262626" stroke-width="4"/>
+  <circle cx="154" cy="162" r="8.5" fill="#262626"/>
+  <circle cx="157" cy="158" r="3" fill="#ffffff"/>
+  <circle cx="225" cy="160" r="17" fill="#fafafa" stroke="#262626" stroke-width="4"/>
+  <circle cx="227" cy="162" r="8.5" fill="#262626"/>
+  <circle cx="230" cy="158" r="3" fill="#ffffff"/>
+</svg>

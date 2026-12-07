@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="140 250 100 50" data-slot="neck" data-colour="d93a3a">
+  <title>Bow tie</title>
+  <path d="M188 274 L150 256 Q144 274 150 292 Z" fill="#f0f0f0"/>
+  <path d="M188 274 L226 256 Q232 274 226 292 Z" fill="#f0f0f0"/>
+  <rect x="179" y="264" width="18" height="20" rx="5" fill="#c0c0c0"/>
+</svg>

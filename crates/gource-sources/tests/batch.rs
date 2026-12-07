@@ -304,7 +304,8 @@ fn a_hand_built_batch_applies() {
             strings: 2,
             sets: 0,
             commits: 1,
-            changes: 1
+            changes: 1,
+            avatars: 0
         }
     );
     let c = log.commit(0);

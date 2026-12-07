@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="60 0 260 130" data-slot="head" data-colour="7b55d6">
+  <title>Wizard hat</title>
+  <path d="M128 104 L198 6 Q206 2 208 12 L250 104 Z" fill="#e2e2e2"/>
+  <ellipse cx="188" cy="108" rx="122" ry="18" fill="#f2f2f2"/>
+  <path d="M136 92 Q190 104 244 92 L250 104 Q190 116 130 104 Z" fill="#a8a8a8"/>
+  <path d="M186 50 L190 60 L201 61 L193 68 L195 79 L186 73 L177 79 L179 68 L171 61 L182 60 Z" fill="#ffffff"/>
+  <circle cx="218" cy="74" r="4" fill="#ffffff"/>
+  <circle cx="168" cy="84" r="3" fill="#ffffff"/>
+</svg>

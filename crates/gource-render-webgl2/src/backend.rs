@@ -322,6 +322,7 @@ impl WebGl2Backend {
                     TextureId::Beam => &t.beam,
                     TextureId::Glyphs => &t.glyphs,
                     TextureId::Deco => &t.deco,
+                    TextureId::Avatar => &t.avatar,
                 };
                 gl.bind_texture(Gl::TEXTURE_2D, Some(texture));
                 self.state.texture = Some(cmd.texture);

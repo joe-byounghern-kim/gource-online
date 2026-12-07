@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="100 136 178 50" data-slot="eyewear" data-colour="38c6ec">
+  <title>Visor</title>
+  <path d="M108 150 Q188 132 270 150 L266 176 Q188 162 112 176 Z" fill="#ffffff" fill-opacity="0.8"/>
+  <path d="M120 154 Q188 140 258 154" fill="none" stroke="#ffffff" stroke-width="4" stroke-linecap="round"/>
+</svg>

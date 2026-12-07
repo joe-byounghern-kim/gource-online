@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="50 10 278 230" data-colour="hair">
+  <title>Curly</title>
+  <path d="M75.8 191.6 A24 24 0 0 1 70 151.6 A24 24 0 0 1 78.1 112 A24 24 0 0 1 98.9 77.4 A24 24 0 0 1 130.2 51.8 A24 24 0 0 1 168.3 38.2 A24 24 0 0 1 208.7 38.2 A24 24 0 0 1 246.8 51.8 A24 24 0 0 1 278.1 77.4 A24 24 0 0 1 298.9 112 A24 24 0 0 1 307 151.6 A24 24 0 0 1 301.2 191.6 A18 18 0 0 1 288 160 A18 18 0 0 1 262 126 A18 18 0 0 1 228 116 A18 18 0 0 1 190 120 A18 18 0 0 1 152 116 A18 18 0 0 1 118 126 A18 18 0 0 1 90 160 Z" fill="#cfcfcf"/>
+  <circle cx="140" cy="80" r="9" fill="#efefef"/>
+  <circle cx="176" cy="64" r="8" fill="#efefef"/>
+  <circle cx="214" cy="68" r="6" fill="#efefef"/>
+  <path d="M120 128 A18 18 0 0 1 152 118 A18 18 0 0 1 190 122 A18 18 0 0 1 228 118 A18 18 0 0 1 262 128" fill="none" stroke="#a6a6a6" stroke-width="6" stroke-linecap="round"/>
+</svg>

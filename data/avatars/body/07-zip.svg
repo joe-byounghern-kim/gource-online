@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="50 236 284 208" data-colour="ffffff">
+  <title>Zip jacket</title>
+  <path d="M192 256 L192 444" fill="none" stroke="#ffffff" stroke-opacity="0.75" stroke-width="5"/>
+  <rect x="186" y="286" width="12" height="20" rx="3" fill="#ffffff"/>
+  <path d="M150 256 L176 300 M234 256 L208 300" fill="none" stroke="#000000" stroke-opacity="0.22" stroke-width="6" stroke-linecap="round"/>
+</svg>

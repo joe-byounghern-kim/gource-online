@@ -25,6 +25,7 @@ use glam::Vec3;
 use super::Simulation;
 use crate::agents;
 use crate::events::{AttrKind, AttrSetId, EventLog, MAX_SET_ENTRIES, StrId};
+use crate::settings::Settings;
 use crate::style::{ResolvedStyle, StyleLayers, Subject, SubjectEntry, Tint};
 use crate::user::RUser;
 use crate::view::{AGENT_KEY_ROWS, AgentKeyRow, DecoKind, SceneView, TextRange, UserDecor};
@@ -129,7 +130,7 @@ fn to_rgb(c: Vec3) -> [u8; 3] {
 
 /// [`UserDecor`] of `user` from its cached style (default when nothing is
 /// drawn).
-pub(crate) fn user_decor(user: &RUser, motion: bool) -> UserDecor {
+pub(crate) fn user_decor(user: &RUser, settings: &Settings) -> UserDecor {
     let style = &user.style;
     let mask = style.mask();
     if mask == 0 {
@@ -140,7 +141,7 @@ pub(crate) fn user_decor(user: &RUser, motion: bool) -> UserDecor {
         tint[kind.index()] = match style.tints[kind.index()] {
             Tint::Off => [0; 3],
             Tint::Fixed(c) => c,
-            Tint::Contributor => to_rgb(user.usercol),
+            Tint::Contributor => to_rgb(user.contributor_colour(settings)),
         };
     }
     UserDecor {
@@ -153,11 +154,22 @@ pub(crate) fn user_decor(user: &RUser, motion: bool) -> UserDecor {
         scale: 1.0,
         vel: user.pawn.accel,
         phase: user.deco_phase(),
-        motion: if motion { 1.0 } else { 0.0 },
+        motion: if settings.decor_motion { 1.0 } else { 0.0 },
     }
 }
 
 impl Simulation {
+    /// The assist envelope `user`'s accessories fade with: its `attr_env`
+    /// while its credited set names an AI (an assist or an agent entry),
+    /// else 0.
+    pub(super) fn ai_envelope(&self, user: &RUser) -> f32 {
+        let ai = self
+            .attr_infos
+            .get(user.attr_set as usize)
+            .is_some_and(|i| i.known && i.entries().iter().any(SetEntry::is_ai));
+        if ai { user.attr_env } else { 0.0 }
+    }
+
     /// Copy the display data of set `set` from the log, once.
     pub(super) fn note_set(&mut self, log: &EventLog, set: AttrSetId) {
         let i = set.0 as usize;

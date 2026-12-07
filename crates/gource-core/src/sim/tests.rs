@@ -87,7 +87,7 @@ fn snapshot(sim: &Simulation, frame: usize, out: &mut Vec<String>) {
             hex(user.pawn.accel.x),
             hex(user.pawn.accel.y),
             hex(user.alpha(&sim.settings)),
-            hex(user.colour().x),
+            hex(user.display_colour(&sim.settings).x),
             hex(user.action_interval),
             user.actions.len(),
             user.active_actions.len(),

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="110 120 160 75" data-colour="ffffff">
+  <title>Glance</title>
+  <ellipse cx="152" cy="160" rx="17" ry="14" fill="#fafafa" stroke="#262626" stroke-width="4"/>
+  <circle cx="159" cy="161" r="7" fill="#262626"/>
+  <ellipse cx="225" cy="160" rx="17" ry="14" fill="#fafafa" stroke="#262626" stroke-width="4"/>
+  <circle cx="232" cy="161" r="7" fill="#262626"/>
+</svg>

@@ -1,0 +1,90 @@
+1790942400|jane|A|/src/app/App.tsx||avatar=v:2,tint:3366cc,acc:crown+glasses,top:curly,eyes:round,mouth:grin,hair:auburn
+1790944200|Marcus Lee|A|/src/server/index.ts||avatar=v:2,acc:headphones+bowtie,top:short,face:beard,body:hoodie,hair:black
+1790946000|priya|A|/tests/app.test.ts||avatar=v:2,tint:2e9e6b,acc:wizard-hat+star-pin,top:ponytail,eyes:lashes,hair:dark-brown
+1790947800|tom|A|/package.json
+1790949600|Ana|A|/src/app/theme.css||avatar=v:1,tint:d9822b
+1790951400|jane|A|/src/app/components/Header.tsx
+1790951400|jane|A|/src/app/components/Sidebar.tsx
+1790953200|Marcus Lee|A|/src/server/cache.ts
+1790953200|Marcus Lee|A|/src/server/auth.ts
+1790955000|priya|A|/tests/server.test.ts
+1790955000|priya|A|/tests/auth.test.ts
+1790956800|tom|A|/docs/README.md
+1790956800|tom|A|/docs/setup.md
+1790958600|Ana|A|/assets/logo.svg
+1790958600|Ana|A|/assets/icons/user.svg
+1790960400|jane|M|/src/app/components/Sidebar.tsx||ai=co:claude:Claude Opus 5.5
+1790962200|Marcus Lee|M|/src/server/auth.ts
+1790964000|priya|M|/tests/auth.test.ts
+1790965800|tom|M|/docs/setup.md
+1790967600|Ana|M|/assets/icons/user.svg
+1790969400|jane|A|/src/app/routes.tsx
+1790969400|jane|M|/src/app/App.tsx
+1790971200|Marcus Lee|M|/src/server/index.ts||ai=co:claude:Claude Sonnet 5
+1790971200|Marcus Lee|M|/src/server/cache.ts||ai=co:claude:Claude Sonnet 5
+1790973000|priya|M|/tests/app.test.ts
+1790973000|priya|M|/tests/server.test.ts
+1790974800|tom|M|/package.json
+1790974800|tom|M|/docs/README.md
+1790976600|Ana|M|/src/app/theme.css
+1790976600|Ana|M|/assets/logo.svg
+1790978400|jane|M|/src/app/App.tsx
+1790980200|Marcus Lee|M|/src/server/cache.ts
+1790982000|priya|M|/tests/server.test.ts
+1790983800|tom|M|/docs/README.md
+1790985600|Ana|M|/assets/logo.svg
+1790987400|jane|M|/src/app/components/Header.tsx||ai=co:claude:Claude Opus 5.5
+1790987400|jane|M|/src/app/components/Sidebar.tsx
+1790989200|Marcus Lee|M|/src/server/auth.ts
+1790989200|Marcus Lee|M|/src/server/index.ts
+1790991000|priya|M|/tests/auth.test.ts
+1790991000|priya|M|/tests/app.test.ts
+1790992800|tom|M|/docs/setup.md
+1790992800|tom|M|/package.json
+1790994600|Ana|M|/assets/icons/user.svg
+1790994600|Ana|M|/src/app/theme.css
+1790996400|jane|M|/src/app/components/Sidebar.tsx
+1790998200|Marcus Lee|M|/src/server/index.ts
+1791000000|priya|M|/tests/app.test.ts
+1791001800|tom|M|/package.json
+1791003600|Ana|M|/src/app/theme.css
+1791005400|jane|M|/src/app/routes.tsx
+1791005400|jane|M|/src/app/App.tsx
+1791007200|Marcus Lee|M|/src/server/cache.ts
+1791007200|Marcus Lee|M|/src/server/auth.ts
+1791009000|priya|M|/tests/server.test.ts
+1791009000|priya|M|/tests/auth.test.ts
+1791010800|tom|M|/docs/README.md
+1791010800|tom|M|/docs/setup.md
+1791012600|Ana|M|/assets/logo.svg
+1791012600|Ana|M|/assets/icons/user.svg
+1791014400|jane|M|/src/app/App.tsx||ai=co:claude:Claude Opus 5.5
+1791016200|Marcus Lee|M|/src/server/auth.ts
+1791018000|priya|M|/tests/auth.test.ts
+1791019800|tom|M|/docs/setup.md
+1791021600|Ana|M|/assets/icons/user.svg
+1791023400|jane|M|/src/app/components/Header.tsx
+1791023400|jane|M|/src/app/components/Sidebar.tsx
+1791025200|Marcus Lee|M|/src/server/index.ts
+1791025200|Marcus Lee|M|/src/server/cache.ts
+1791027000|priya|M|/tests/app.test.ts
+1791027000|priya|M|/tests/server.test.ts
+1791028800|tom|M|/package.json
+1791028800|tom|M|/docs/README.md
+1791030600|Ana|M|/src/app/theme.css
+1791030600|Ana|M|/assets/logo.svg
+1791032400|jane|M|/src/app/components/Sidebar.tsx
+1791034200|Marcus Lee|M|/src/server/cache.ts
+1791036000|priya|M|/tests/server.test.ts
+1791037800|tom|M|/docs/README.md
+1791039600|Ana|M|/assets/logo.svg
+1791041400|jane|M|/src/app/routes.tsx||ai=co:claude:Claude Opus 5.5
+1791041400|jane|M|/src/app/App.tsx
+1791043200|Marcus Lee|M|/src/server/auth.ts
+1791043200|Marcus Lee|M|/src/server/index.ts
+1791045000|priya|M|/tests/auth.test.ts
+1791045000|priya|M|/tests/app.test.ts
+1791046800|tom|M|/docs/setup.md
+1791046800|tom|M|/package.json
+1791048600|Ana|M|/assets/icons/user.svg
+1791048600|Ana|M|/src/app/theme.css

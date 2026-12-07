@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="94 306 70 70" data-slot="chest" data-colour="f27bb0">
+  <title>Flower</title>
+  <ellipse cx="129" cy="327" rx="10" ry="13" transform="rotate(0 129 327)" fill="#f6f6f6"/>
+  <ellipse cx="142.3" cy="336.7" rx="10" ry="13" transform="rotate(72 142.3 336.7)" fill="#f6f6f6"/>
+  <ellipse cx="137.2" cy="352.3" rx="10" ry="13" transform="rotate(144 137.2 352.3)" fill="#f6f6f6"/>
+  <ellipse cx="120.8" cy="352.3" rx="10" ry="13" transform="rotate(216 120.8 352.3)" fill="#f6f6f6"/>
+  <ellipse cx="115.7" cy="336.7" rx="10" ry="13" transform="rotate(288 115.7 336.7)" fill="#f6f6f6"/>
+  <circle cx="129" cy="341" r="9" fill="#9a9a9a"/>
+</svg>

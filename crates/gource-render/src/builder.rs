@@ -10,10 +10,11 @@
 //! `drawDirName`), `action.cpp` (`RAction::drawToVBO`), and the name drawing
 //! of `user.cpp` / `file.cpp`.
 //!
-//! Port additions: the AI decoration blocks around the avatars and the user
-//! glow in the bloom stream (`deco.rs`, at most two extra commands), and
-//! the agent key and AI filter line with the date (`agent_key.rs`, text
-//! only).
+//! Port additions: the AI decoration blocks around the users and the user
+//! glow in the bloom stream (`deco.rs`, at most two extra commands), the
+//! avatar parts and accessories between them and the accessory glow
+//! (`avatar.rs`, one extra command), and the agent key and AI filter line
+//! with the date (`agent_key.rs`, text only).
 
 use glam::{Mat4, Vec2, Vec3, Vec4};
 
@@ -21,6 +22,7 @@ use gource_core::settings::Settings;
 use gource_core::view::{FontRole, LabelAnchor, LabelView, SceneView, project_with};
 
 use crate::agent_key;
+use crate::avatar;
 use crate::deco::{self, DecoCtx};
 use crate::emit::{DEFAULT_TEXCOORD, bloom_quad, push_command, quad, quads_in, vertex};
 use crate::key::FileKey;
@@ -295,12 +297,15 @@ impl FrameBuilder {
         let actions = m.range(&frame.quads);
 
         // Decorations ride with the user quads: the back block, then the
-        // avatars (user_vbo, contiguous), then the front block (AI-52).
+        // avatars (user_vbo, contiguous), then the front block with the
+        // custom accessories first (AI-52).
         let decorate = !s.hide_users && !s.hide_decorations;
         let dctx = DecoCtx {
             view,
             world_to_clip: ctx.world_to_clip,
             ui_scale: ctx.scale,
+            ai: decorate,
+            accessories: !s.hide_users && !s.hide_avatars,
         };
         let m = Mark::at(&frame.quads);
         if decorate {
@@ -323,8 +328,16 @@ impl FrameBuilder {
         }
         let users = m.range(&frame.quads);
 
+        // The avatar parts and accessories (viewer#182), then the AI front
+        // block over them.
         let m = Mark::at(&frame.quads);
-        if decorate {
+        if dctx.accessories {
+            avatar::avatar_block(view, &ctx.world_to_clip, &mut frame.quads);
+        }
+        let avatars = m.range(&frame.quads);
+
+        let m = Mark::at(&frame.quads);
+        if dctx.ai {
             deco::front_block(&dctx, &mut frame.quads);
         }
         let front = m.range(&frame.quads);
@@ -353,6 +366,11 @@ impl FrameBuilder {
         // User glow follows hide=decorations, not hide=bloom (AI-58).
         if decorate {
             deco::glow(view, &mut frame.bloom);
+        }
+        // Accessory glow follows hide=avatars and hide=bloom (viewer#182),
+        // and yields to the user glow.
+        if dctx.accessories {
+            avatar::glow(view, s, decorate, &mut frame.bloom);
         }
         let bloom = Range {
             first: bloom_first as u32,
@@ -433,6 +451,16 @@ impl FrameBuilder {
                 Space::World,
                 [0.0, 0.0],
                 TextureId::User,
+            ),
+        );
+        push_command(
+            cmds,
+            quads(
+                avatars,
+                Program::Textured,
+                Space::World,
+                [0.0, 0.0],
+                TextureId::Avatar,
             ),
         );
         push_command(

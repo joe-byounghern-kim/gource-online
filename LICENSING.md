@@ -2,8 +2,9 @@
 
 | Part | Licence |
 |---|---|
-| Upstream Gource (C++: `src/`, `data/`, build files), except `data/decorations.png` | GPL-3.0-or-later, © Andrew Caudwell and contributors |
+| Upstream Gource (C++: `src/`, `data/`, build files), except `data/decorations.png`, `data/avatars/` and `data/avatars.png` | GPL-3.0-or-later, © Andrew Caudwell and contributors |
 | `data/decorations.png` | GPL-3.0-or-later, made for this project |
+| `data/avatars/` and `data/avatars.png` (avatar parts, accessories and hair colours, and the atlas generated from them) | GPL-3.0-or-later, made for this project; see `data/avatars/CREDITS.md` |
 | The Rust port (`crates/`), the player (`apps/player`), the component (`packages/viewer`), the CLI (`apps/cli`) | GPL-3.0-or-later. A derivative work of Gource |
 | `packages/protocol` (and `packages/protocol/vectors/`) | MIT |
 

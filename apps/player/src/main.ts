@@ -5,21 +5,23 @@
 // file, on the viewer screen: playback,
 // options, recording and the AI statistics. It has no sign-in, no account
 // and no paid features, and reads no cookies. It requests nothing but the
-// log it plays; only the page that opened or embeds it hears how playback
-// went (./events.ts).
+// log it plays, and the avatar data its link names; only the page that opened
+// or embeds it hears how playback went (./events.ts).
 
-import { playerUrl } from '@gource-online/protocol';
+import { PLAYER_AVATARS_LIMIT_MS, PLAYER_AVATARS_NOTICE_MS, playerUrl, type PlayerAvatarEntry } from '@gource-online/protocol';
 import { EngineMissingError, LogLoader, loadEngine, loadGourceFont, type GourceApp } from '@gource-online/viewer';
 import { isDefault } from '@gource-online/viewer/options';
 import { ViewerScreen } from './screens/viewer';
 import './styles.css';
 import { messageHandoff, senderWindow, urlHandoff, type Handoff, type PlayerLog } from './handoff';
+import { fetchAvatarData } from './avatar-data';
 import { PlaybackEvents, senderEvents } from './events';
 import { configurePlayerHost } from './host';
 import type { PlayerConfig } from './headers';
 import type { PlaybackState } from './playback';
 import { logSource } from './record/source';
 import { keepSettingsInMemory } from './saved-settings';
+import { linkStyle, type StyleChoice } from './style-presets';
 import { hostedSiteUrl, sourceUrl } from './build-info';
 import { icon } from './dom';
 import { mark, startScreen } from './start';
@@ -68,6 +70,14 @@ const fileInput = el('input', { type: 'file', className: 'player-file-input', ac
 /** While a log loads or a page hands one over, the start screen is hidden: this opens a local file instead. */
 const openLabel = el('label', { className: 'player-open btn btn-small' }, icon('upload'), 'Open a log file', fileInput);
 const banner = el('p', { className: 'player-banner', role: 'alert', hidden: true });
+/**
+ * While a log that can already play waits for its avatar data: a reserved slot under the bar, laid out for the
+ * whole of the loading state so nothing moves when it appears.
+ */
+const skipAvatars = el('button', { type: 'button', className: 'btn btn-small player-avatars-skip', textContent: 'Start without avatars' });
+const avatarSlot = el('div', { className: 'player-avatars', role: 'status' },
+  el('span', { className: 'player-avatars-text', textContent: 'Loading avatars…' }), skipAvatars);
+avatarSlot.dataset.shown = 'false';
 const start = startScreen({ site: hostedSiteUrl(CONFIG.senders), embedded: EMBEDDED, licence: licenceNote(), open: () => fileInput.click() });
 const empty = start.el;
 // Shown only once the player knows no log is coming (setState), so a log by link or by a page never flashes it.
@@ -77,6 +87,7 @@ const main = el(
   'main',
   { className: 'player' },
   el('header', { className: 'player-bar' }, el('div', { className: 'player-brand' }, mark(), title), status, openLabel),
+  avatarSlot,
   banner,
   empty,
 );
@@ -89,6 +100,8 @@ interface Run {
   /** The viewer is on screen. */
   shown: boolean;
   events: PlaybackEvents;
+  /** Stops waiting for the log's avatar data, if it still waits. */
+  dropAvatars: () => void;
 }
 let run: Run | null = null;
 let pending: { cancel(): void } | null = null;
@@ -96,6 +109,17 @@ let pending: { cancel(): void } | null = null;
 let linked: PlayerLog | null = null;
 /** The last link to `linked` the player accepts: the page goes back to it when a refused link replaces it. */
 let lastLink = '';
+/**
+ * The style the page's link names (`?preset=calm`, #183), for the first log the page plays, like `record=1`. An unknown
+ * value names none. A log by URL then keeps the style in its own options, and its link drops the parameter.
+ */
+let pageStyle: StyleChoice | null = linkStyle(window.location.search);
+
+function takePageStyle(): StyleChoice | null {
+  const style = pageStyle;
+  pageStyle = null;
+  return style;
+}
 
 function setState(state: State): void {
   main.dataset.state = state;
@@ -113,6 +137,7 @@ function stop(): void {
   if (!run) return;
   run.events.end();
   run.cancelled = true;
+  run.dropAvatars();
   run.loader?.cancel();
   run.viewer.dispose();
   run.viewer.el.remove();
@@ -147,8 +172,15 @@ function onThisComputer(log: PlayerLog): boolean {
   return url.origin === window.location.origin && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
 }
 
-/** This page without its fragment. */
-const page = () => `${window.location.origin}${window.location.pathname}${window.location.search}`;
+/** This page without its fragment, nor the `?preset=` its first log started from: a link's options hold that view. */
+function page(): string {
+  const { origin, pathname, search } = window.location;
+  const params = new URLSearchParams(search);
+  if (!params.has('preset')) return `${origin}${pathname}${search}`;
+  params.delete('preset');
+  const rest = params.toString();
+  return `${origin}${pathname}${rest ? `?${rest}` : ''}`;
+}
 
 /** The options a link carries: those that differ from Gource's defaults. */
 function linkOptions(values: ReadonlyMap<string, string>): Record<string, string> {
@@ -163,7 +195,13 @@ function linkOptions(values: ReadonlyMap<string, string>): Record<string, string
 function linkFor(log: PlayerLog, values: ReadonlyMap<string, string>): string | null {
   if (log.source.kind !== 'url') return null;
   try {
-    return playerUrl(page(), { src: log.source.url, ...(log.title === undefined ? {} : { title: log.title }), options: linkOptions(values) }, CONFIG.sources);
+    return playerUrl(page(), {
+      src: log.source.url,
+      ...(log.title === undefined ? {} : { title: log.title }),
+      // The link keeps its avatar data, so whoever opens it sees the same avatars.
+      ...(log.avatarData === undefined ? {} : { avatars: log.avatarData }),
+      options: linkOptions(values),
+    }, CONFIG.sources);
   } catch {
     return null;
   }
@@ -173,12 +211,13 @@ function linkFor(log: PlayerLog, values: ReadonlyMap<string, string>): string | 
 function linkLength(log: PlayerLog, values: ReadonlyMap<string, string>): number {
   const params = new URLSearchParams({ src: log.source.kind === 'url' ? log.source.url : '' });
   if (log.title !== undefined) params.set('title', log.title);
+  if (log.avatarData !== undefined) params.set('avatars', log.avatarData);
   for (const [name, value] of Object.entries(linkOptions(values))) params.set(`o.${name}`, value);
   return page().length + 1 + params.toString().length;
 }
 
-/** `from`: a log by URL, one a page handed over, or a local file. */
-function play(log: PlayerLog, from: 'url' | 'message' | 'file'): void {
+/** `from`: a log by URL, one a page handed over, or a local file. `style`: the page's `?preset=`, for its first log only. */
+function play(log: PlayerLog, from: 'url' | 'message' | 'file', style: StyleChoice | null = takePageStyle()): void {
   pending?.cancel();
   pending = null;
   stop();
@@ -197,6 +236,7 @@ function play(log: PlayerLog, from: 'url' | 'message' | 'file'): void {
     display: name,
     host: from === 'file' ? 'local' : 'log',
     options: { ...log.options },
+    style,
     // Only a log by URL has a link; a handed-over or local log is on no server. A log on this computer
     // (`npx gource-online`, served on 127.0.0.1 with a per-run token) has a link that works nowhere else.
     shareable: byUrl && !onThisComputer(log),
@@ -228,10 +268,10 @@ function play(log: PlayerLog, from: 'url' | 'message' | 'file'): void {
       setState('idle');
       start.openButton.focus();
     },
-    onRetry: () => play(log, from),
+    onRetry: () => play(log, from, style),
   });
   const events = new PlaybackEvents(toSender.track, from);
-  const current: Run = { viewer, loader: null, cancelled: false, shown: false, events };
+  const current: Run = { viewer, loader: null, cancelled: false, shown: false, events, dropAvatars: () => {} };
   run = current;
   if (byUrl) {
     linked = log;
@@ -252,7 +292,7 @@ function play(log: PlayerLog, from: 'url' | 'message' | 'file'): void {
     },
     ready: false,
   };
-  const ready = () => {
+  const show = () => {
     if (state.ready) return;
     state.ready = true;
     current.shown = true;
@@ -260,6 +300,58 @@ function play(log: PlayerLog, from: 'url' | 'message' | 'file'): void {
     setState('playing');
     viewer.show(!EMBEDDED);
     events.shown(() => viewer.currentStatus());
+  };
+
+  // Avatar data the sender declared, or the link names, holds playback back once the log can play: a notice with a
+  // way to start without it after PLAYER_AVATARS_NOTICE_MS, then a start without it at PLAYER_AVATARS_LIMIT_MS. Data
+  // that comes later is ignored: playback never changes looks once it started. A link's data is fetched beside the
+  // log the first time it plays and kept with it, so a retry reuses the outcome (none, once the wait was given up)
+  // instead of waiting again. With avatars hidden (`hide=avatars`) there is nothing to wait for: a link's data is not
+  // fetched and a sender's is not waited for, and showing avatars later shows the log's own and the default faces.
+  const avatarsHidden = viewer.hides('avatars');
+  if (avatarsHidden) log.avatars?.cancel();
+  else if (log.avatars === undefined && log.avatarData !== undefined) log.avatars = fetchAvatarData(log.avatarData);
+  const supplement = avatarsHidden ? undefined : log.avatars;
+  let gate: 'open' | 'held' = supplement ? 'held' : 'open';
+  let playable = false;
+  let target: GourceApp | null = null;
+  let arrived: readonly PlayerAvatarEntry[] | null = null;
+  const timers: number[] = [];
+  const release = (entries: readonly PlayerAvatarEntry[] | null) => {
+    if (gate === 'open') return;
+    gate = 'open';
+    for (const timer of timers.splice(0)) window.clearTimeout(timer);
+    avatarSlot.dataset.shown = 'false';
+    skipAvatars.onclick = null;
+    if (entries === null) supplement?.cancel();
+    // Applied before the first frame, so every author starts with the look it was given.
+    else for (const [author, spec] of entries) target?.set_avatar(author, spec);
+    if (playable) show();
+  };
+  current.dropAvatars = () => {
+    for (const timer of timers.splice(0)) window.clearTimeout(timer);
+    avatarSlot.dataset.shown = 'false';
+    supplement?.cancel();
+  };
+  void supplement?.list.then((entries) => {
+    if (current.cancelled || gate === 'open') return;
+    arrived = entries;
+    // The engine takes them once the log is under way (begin_log); until then they wait here.
+    if (current.loader) release(entries);
+  });
+  const ready = () => {
+    playable = true;
+    if (gate === 'open') {
+      show();
+      return;
+    }
+    if (timers.length) return;
+    timers.push(window.setTimeout(() => {
+      if (gate === 'open' || current.cancelled) return;
+      avatarSlot.dataset.shown = 'true';
+      skipAvatars.onclick = () => release(null);
+    }, PLAYER_AVATARS_NOTICE_MS));
+    timers.push(window.setTimeout(() => release(null), PLAYER_AVATARS_LIMIT_MS));
   };
 
   void (async () => {
@@ -276,6 +368,7 @@ function play(log: PlayerLog, from: 'url' | 'message' | 'file'): void {
       return;
     }
     viewer.attach(engine);
+    target = engine;
     current.loader = new LogLoader(engine, MOCK, {
       progress: (progress, playable) => {
         state.loading.bytes = progress.bytes;
@@ -300,6 +393,7 @@ function play(log: PlayerLog, from: 'url' | 'message' | 'file'): void {
       },
     });
     current.loader.start(log.source);
+    if (arrived) release(arrived);
   })();
 }
 

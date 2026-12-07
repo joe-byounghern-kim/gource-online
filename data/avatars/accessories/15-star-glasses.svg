@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="108 124 160 72" data-slot="eyewear" data-colour="f05aa0">
+  <title>Star glasses</title>
+  <polygon points="152,130 161.4,149.1 182.4,152.1 167.2,166.9 170.8,187.9 152,178 133.2,187.9 136.8,166.9 121.6,152.1 142.6,149.1" fill="#ffffff" fill-opacity="0.25" stroke="#ffffff" stroke-width="6"/>
+  <polygon points="225,130 234.4,149.1 255.4,152.1 240.2,166.9 243.8,187.9 225,178 206.2,187.9 209.8,166.9 194.6,152.1 215.6,149.1" fill="#ffffff" fill-opacity="0.25" stroke="#ffffff" stroke-width="6"/>
+  <path d="M178 158 L200 158" fill="none" stroke="#ffffff" stroke-width="6" stroke-linecap="round"/>
+</svg>

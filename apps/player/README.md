@@ -3,14 +3,16 @@
 The standalone player (GPL-3.0-or-later), deployed as its own site (viewer.gource.online) and
 bundled by `npx gource-online`. It plays one Gource log, which it gets in one of three ways:
 
-- **By URL:** `#src=<log URL>&title=<text>&o.<option>=<value>`. The player fetches the log itself,
-  with no credentials, no referrer and no redirects.
+- **By URL:** `#src=<log URL>&title=<text>&avatars=<avatar data URL>&o.<option>=<value>`. The player
+  fetches the log itself, with no credentials, no referrer and no redirects, and the optional avatar data
+  the same way.
 - **By postMessage:** from the page that opened it, or the page that embeds it in an iframe.
 - **From a local file:** opened or dropped on the page. The file is read on this computer.
 
 The first two follow the MIT handoff protocol in `packages/protocol/src/player.ts`, documented in
 [docs/features/player-handoff.md](../../docs/features/player-handoff.md). The player has no sign-in,
-no account and no paid features. It reads no cookies and requests nothing but the log it plays. It
+no account and no paid features. It reads no cookies and requests nothing but the log it plays and the
+avatar data its link names. It
 tells the page that opened or embeds it how playback went (counts and sizes only, never a name; the
 protocol's `event` message), and nothing to any other page.
 
@@ -33,7 +35,7 @@ FreeFont, the font Gource ships (`assets/fonts/README`).
 | Variable | Meaning |
 |---|---|
 | `GOURCE_PLAYER_SENDERS` | Space-separated exact HTTPS origins whose pages may hand over a log and embed the player. |
-| `GOURCE_PLAYER_SOURCES` | Space-separated exact HTTPS origins the player may fetch a `#src=` log from, besides its own. |
+| `GOURCE_PLAYER_SOURCES` | Space-separated exact HTTPS origins the player may fetch a `#src=` log, or a link's `avatars` data, from, besides its own. |
 | `GOURCE_PLAYER_TEST_BUILD` | `1` makes a test build: http loopback origins, the placeholder engine (`?mock=1`) and the sample logs (`/samples/`). A release build has none of them; the dev server always has them. |
 | `VITE_E2E_HOOKS` | `1` adds the test hooks: `window.__gource`, `?fixed-dt=<seconds>`, `?mock-record=1`. Never in a release build. |
 | `GOURCE_SOURCE_REF`, `GOURCE_REPO_URL` | The source the page links: a tag or commit (default: the commit's `v*` release tag, else none) and the repository (default: the public `joe-byounghern-kim/gource-online`). With no ref the page links the repository's front page; in the public repository only a release tag is linked (`src/build-info.ts`). |
@@ -82,3 +84,52 @@ Both the start screen and the settings panel link the licence, the source of the
 
 The screens report recordings and take a run-ending hook through `src/host.ts`. The player plugs in
 its events for the page that opened or embeds it (`src/events.ts`) and no run-ending hook.
+
+### Styles
+
+The settings panel opens with a style picker (`src/style-presets.ts`, #183): Default (Gource's own look), Calm, Clear
+and Abstract, and Custom once anything a style sets has changed. A style replaces the viewer's look settings: it sets
+every look, playback and label option (colours, sizes, speeds), its own value or Gource's default, so it looks the
+same whatever was set before. Of `hide`, it sets only the date, the labels and the progress bar; the mouse, bloom,
+users, files, the tree, the root, pull requests, AI decorations and custom avatars stay as the viewer set them, and so do avatar faces. It
+never touches filters, the title, the colour seed, the file limit or the end of the run, and never re-simulates. Calm
+and Abstract hide `progress`: the seek bar goes, and so does seeking (Gource does not seek with `hide=progress`). No
+style hides the mouse pointer: a viewer would not expect it gone. A mouse the viewer hides stays hidden whatever the
+style, and so does the progress bar Gource hides with it, which then counts for no style; a link made while Calm and
+Abstract still hid the mouse opens in its style with the mouse hidden, the viewer's to show again. Clear's font scale
+is a fixed 1.2: on a canvas at least 1600 device pixels tall at a device pixel ratio of 1, Gource's automatic scale is
+2 or more, so Clear's labels are smaller there than Default's.
+
+The record dialog offers the same styles beside the viewer's saved presets, and "Current view" for the live view's
+look again. A saved preset sets the look it was saved with; the options of a run it may hold (a stop position,
+filters) stay out.
+
+The viewer's last choice is kept with the other saved settings (`gource.style.v1`) and applies to a view whose link or
+page sets no style option of its own. A link made in Gource's default look carries none, so it opens in the viewer's
+remembered style. `?preset=calm|clear|abstract|default` in the page's query (not the fragment, so not part of the
+handoff protocol) opens the first log with that style, under the link's own `o.<option>` values; an unknown value is
+ignored, and the choice is not remembered. For a log by URL, the page's link then carries the style's options instead
+of the parameter; a handed-over or local log leaves the address as it was.
+
+### Custom avatars
+
+Every contributor gets a face from their name (`avatar-faces`, on in the player, off in the engine), and a spec from the
+log or from the page replaces parts of it ([custom-avatars.md](../../docs/features/custom-avatars.md)). A page that
+hands over a log may send avatar data after it (`avatars-pending`, then `avatars`; `player-handoff.md`, "Supplemental
+avatar data"). A link may name avatar data too: `avatars=<URL>` beside `src`, under the same rule as `src` (the
+player's own origin or one of `GOURCE_PLAYER_SOURCES`; any other URL is dropped and the log plays without it). The
+player fetches it with the log and reads only `{"avatars": [[name, spec], ...]}` (status 200, `application/json`, at
+most 4 MiB, at most 4096 pairs); anything else counts as none. The link it keeps and shares carries `avatars` on.
+Either way the player then waits up to 4 s before the first frame: after 1 s a slot reserved under the bar says
+"Loading avatars…" with **Start without avatars**. Data that comes once playback started is ignored. With
+`hide=avatars` it neither fetches nor waits. A player
+without this feature (0.2.0-beta.4 and earlier) refuses a link with `avatars` as it refuses any unknown key.
+
+The build serves the avatar art at `/avatars/` (`catalogue.json`, `base.png`, `parts/<slot>/<id>.png`,
+`ai/shades.png`), generated by `scripts/avatars/build.mjs` and readable from any origin; every other file keeps
+`Cross-Origin-Resource-Policy: same-origin` (`src/headers.ts`).
+
+`?avatar-preview` opens the preview mode (`src/avatar-preview.ts`): one spec drawn by the real engine, `base`, `ai` or
+both side by side, from `#spec=…&name=…&view=…&background=…` or `avatar-preview` messages from an allowed sender. It
+answers each message with the applied spec and the dropped ids, and runs no handoff, no playback events and no
+timeout. It loads only the engine and the preview code, not the viewer screen.

@@ -28,7 +28,12 @@
 //! order of [`canonicalize`] and stops attributing after
 //! [`gource_core::events::MAX_ATTR_SETS`] distinct sets, so all sinks of
 //! one stream number the same sets.
+//!
+//! Custom avatars ([`gource_core::avatar`]) arrive the same way, from the
+//! meta field's `avatar` key, through [`CommitSink::avatar`] just before the
+//! commit of the line that carried them.
 
+use gource_core::avatar::AvatarSpec;
 use gource_core::events::{
     AttrKind, ChangeEvent, ChangeKind, EventLog, PrAssociation, PrLifecycle, PrLogUpdate,
     PrPayload, PrState, StrId, is_pr_label,
@@ -229,6 +234,14 @@ pub trait CommitSink {
 
     /// Frozen log coverage, without a fake event or node.
     fn pr_log(&mut self, _update: PrLogUpdate) {}
+
+    /// The custom avatar of `user` (a username as in
+    /// [`ParsedCommit::username`]), sent right before the commit that
+    /// carried it. The first valid spec per user wins
+    /// ([`EventLog::set_avatar`]); every sink that interns strings interns
+    /// `user` here first, so string ids stay the same on both sides of a
+    /// batch. Old sinks ignore avatars.
+    fn avatar(&mut self, _user: &str, _spec: AvatarSpec) {}
 }
 
 /// Counters a parser keeps while reading.

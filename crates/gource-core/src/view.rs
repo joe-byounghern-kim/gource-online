@@ -165,12 +165,46 @@ pub struct UserView {
     pub pos: Vec2,
     /// `dims`, already scaled for `fixed_user_size` as `updateVBOs` does.
     pub size: Vec2,
+    /// `getColour()`, with a custom avatar's tint in place of the name
+    /// colour ([`crate::avatar::display_colour`]).
     pub colour: Vec3,
     pub alpha: f32,
     pub texture: UserTexture,
     /// Gear drawn with the avatar (AI decorations); the default draws
     /// nothing.
     pub decor: UserDecor,
+    /// The avatar's parts and accessories (viewer#182); the default draws
+    /// nothing.
+    pub avatar: AvatarView,
+}
+
+/// What the renderer draws over a user's graphic for its avatar
+/// ([`crate::avatar`]): parts, and accessories that come with AI.
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct AvatarView {
+    /// Per [`crate::avatar::PartSlot`]: 0 draws nothing, else 1 + an index
+    /// into [`crate::avatar::catalogue::PARTS`].
+    pub parts: [u8; crate::avatar::PART_SLOTS],
+    /// The colour of parts drawn in the hair colour.
+    pub hair: [u8; 3],
+    /// [`crate::avatar::Accessory::bit`] mask, at most one per slot. They
+    /// are drawn at `ai` times the user's alpha, so only while the user's
+    /// work on screen is AI-assisted.
+    pub accessories: u32,
+    /// The AI assist envelope, 0..=1: the user's `attr_env` while its
+    /// credited set names an AI (assist or agent), else 0.
+    pub ai: f32,
+    /// Glow pulse phase in `[0, 1)`, advanced by simulation time.
+    pub phase: f32,
+    /// 1, or 0 with `decor-motion=off` (a steady glow).
+    pub motion: f32,
+}
+
+impl AvatarView {
+    /// Whether anything is drawn for it.
+    pub fn is_empty(&self) -> bool {
+        self.parts == [0; crate::avatar::PART_SLOTS] && self.accessories == 0
+    }
 }
 
 /// A decoration a contributor can wear (`style` properties of the same

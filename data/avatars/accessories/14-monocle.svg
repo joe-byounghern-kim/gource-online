@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="196 128 72 100" data-slot="eyewear" data-colour="c9a227">
+  <title>Monocle</title>
+  <circle cx="225" cy="160" r="22" fill="#ffffff" fill-opacity="0.15" stroke="#ffffff" stroke-width="6"/>
+  <path d="M240 177 Q252 200 246 222" fill="none" stroke="#d0d0d0" stroke-width="3" stroke-linecap="round"/>
+</svg>

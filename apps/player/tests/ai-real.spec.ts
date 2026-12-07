@@ -30,7 +30,8 @@ const setOption = (page: Page, name: string, value: string) =>
   page.evaluate(([n, v]) => window.__gource!.app.set_option(n!, v!), [name, value]);
 
 async function open(page: Page, log: string, extra = ''): Promise<void> {
-  await page.goto(realLog(log, extra, `fixed-dt=${FIXED_DT}`));
+  // Without the player's default faces, which add the avatar block's draw command to every frame.
+  await page.goto(realLog(log, `avatar-faces=false${extra}`, `fixed-dt=${FIXED_DT}`));
   await expect(page.locator('main[data-screen="viewer"]')).toBeVisible({ timeout: 60_000 });
   await expect.poll(async () => (await status(page)).seekable, { timeout: 60_000 }).toBe(true);
 }

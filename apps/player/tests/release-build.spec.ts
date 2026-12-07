@@ -29,7 +29,7 @@ test('a release build has no test hooks or sample logs, ignores the test switche
       stdio: 'pipe',
     });
     expect(existsSync(join(dir, 'samples'))).toBe(false);
-    for (const file of ['_headers', 'index.html', 'COPYING.txt', 'THIRD_PARTY_LICENSES.txt', 'fonts/FreeSans.ttf']) expect(existsSync(join(dir, file)), file).toBe(true);
+    for (const file of ['_headers', 'index.html', 'COPYING.txt', 'THIRD_PARTY_LICENSES.txt', 'fonts/FreeSans.ttf', 'avatars/catalogue.json', 'avatars/base.png', 'avatars/parts/head/crown.png', 'avatars/ai/shades.png']) expect(existsSync(join(dir, file)), file).toBe(true);
     const code = readdirSync(join(dir, 'assets')).filter((name) => name.endsWith('.js')).map((name) => readFileSync(join(dir, 'assets', name), 'utf8')).join('\n');
     expect(code).toContain('https://example.org/acme/gource');
     expect(code).toContain('v9.9.9-test');
