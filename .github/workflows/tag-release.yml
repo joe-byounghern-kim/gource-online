@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# A merged release pull request tags itself: scripts/tag-release.sh puts the annotated tag v<version> on the merge
+# commit when main reaches a version that has no tag yet through a pull request from release/v<version>, then starts
+# release.yml on that tag. The release publishes only after the `release` environment's approval. Any other push to
+# main is not a release (its version is already tagged) and does nothing.
+name: Tag release
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tag-release
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    # The public repository only: a copy of this file elsewhere tags nothing.
+    if: ${{ github.repository == 'joe-byounghern-kim/gource-online' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Actions pinned by commit: this job can write tags and start the release.
+    permissions:
+      contents: write # the tag
+      actions: write # start release.yml on it (and read its runs, for a re-run)
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version: 22 }
+      - env: { GH_TOKEN: '${{ github.token }}' }
+        run: scripts/tag-release.sh "$GITHUB_SHA"

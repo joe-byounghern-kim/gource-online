@@ -30,6 +30,8 @@ same event stream, time steps and seed it produces the same scene everywhere, na
 | File | What |
 |---|---|
 | `events.rs` | The event stream: an append-only, string-interned store of commits. It replaces `RCommitLog` plus the commit queue, so a whole history can be seeked and replayed |
+| `pace.rs` | The speed that plays a log in a watchable time (`seconds-per-day=auto` in the web engine), and when each commit of a run plays |
+| `sim/seek.rs` | A seek that keeps the scene: only what differs at the target is added or removed |
 | `arena.rs` | Generational slots for directories, files, users and actions, instead of raw pointers |
 | `rand.rs` | Where Gource calls `rand()`: a keyed, seeded stream per call site, so runs agree across machines. A glibc-compatible mode exists for comparison with the C++ |
 | `view.rs`, `view_hash.rs` | The per-frame scene snapshot handed to the renderer, and a fingerprint of it for parity tests |

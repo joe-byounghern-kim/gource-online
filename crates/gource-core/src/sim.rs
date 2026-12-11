@@ -100,6 +100,7 @@ use crate::events::{AttrSetId, ChangeEvent, ChangeKind, EventLog, FileChange, Pr
 use crate::filters::Filters;
 use crate::hash::{colour_hash, stream_key};
 use crate::input::{InputEvent, buttons};
+use crate::pace::Timeline;
 use crate::pull_request::{PrFlowStats, PrKey, PrNode, PrReceipts, PrTable, canonical_id};
 use crate::quadtree::QuadTree;
 use crate::rand::{RandStream, SharedGlibcRand, shared_for};
@@ -117,6 +118,9 @@ mod extract;
 mod input;
 #[cfg(test)]
 mod pr_tests;
+mod seek;
+#[cfg(test)]
+mod seek_tests;
 
 pub use attr::{AgentStats, AttrStats, AttrTotals, ModelStats, STATS_MAX_AGENTS, STATS_MAX_MODELS};
 
@@ -127,10 +131,17 @@ pub struct SimStatus {
     pub current_time: i64,
     /// Formatted date as shown on screen (`displaydate`).
     pub display_date: String,
-    /// Playback position in the log, 0..=1: the byte fraction of the next
-    /// commit to be played (1 once a complete log has been played); 0 while
-    /// the log is still streaming in.
+    /// Playback position, 0..=1: the share of the run's playback time that
+    /// has been played, which [`Simulation::seek`] takes; 0 while the log is
+    /// still streaming in.
     pub fraction: f32,
+    /// The same in the log's bytes, Gource's own scale, which
+    /// `start-position` takes.
+    pub log_fraction: f32,
+    /// Seconds of playback so far and of the whole run, at the speed and
+    /// time scale in force; 0 while the log is still streaming in.
+    pub position: f64,
+    pub length: f64,
     /// Seeking allowed: the log is complete and the progress bar is not
     /// hidden (Gource's `canSeek()`).
     pub seekable: bool,
@@ -386,6 +397,12 @@ pub struct Simulation {
     scratch_pick_dirs: Vec<DirId>,
     scratch_stack: Vec<(DirId, Option<u32>, bool)>,
     spare_textbox_lines: Vec<TextRange>,
+
+    // --- seeking (sim/seek.rs) ---
+    timeline: Timeline,
+    timeline_key: Option<seek::TimelineKey>,
+    /// Layout ticks owed since the last seek.
+    settle_ticks: u32,
 }
 
 impl Simulation {
@@ -494,6 +511,9 @@ impl Simulation {
             scratch_stack: Vec::new(),
             // a text box has at most two lines (name and path)
             spare_textbox_lines: Vec::with_capacity(2),
+            timeline: Timeline::default(),
+            timeline_key: None,
+            settle_ticks: 0,
             settings,
         };
 
@@ -840,6 +860,10 @@ impl Simulation {
             self.resolve_avatars(log);
         }
 
+        if log.is_complete() {
+            self.timeline(log);
+        }
+
         let mut scaled_dt = cpp_min(dt, self.max_tick_rate);
 
         // apply time scaling
@@ -892,15 +916,6 @@ impl Simulation {
         *self = fresh;
     }
 
-    /// `Gource::seekTo`: reset and continue from `fraction` of the log.
-    /// Only a complete (seekable) log can be seeked; unpauses.
-    pub fn seek(&mut self, log: &EventLog, fraction: f32) {
-        if !self.initialised && !self.try_init(log) {
-            return;
-        }
-        self.seek_to(log, fraction);
-    }
-
     pub fn set_paused(&mut self, paused: bool) {
         self.paused = paused;
     }
@@ -925,6 +940,14 @@ impl Simulation {
     /// [`SimStatus::finished`] without building a status.
     pub fn finished(&self, log: &EventLog) -> bool {
         self.is_finished(log)
+    }
+
+    /// The seconds per day that play the part of `log` this simulation plays
+    /// in a length that suits it ([`crate::pace`]), from what has arrived of
+    /// it. `None` when the log has no two times to play.
+    pub fn suited_seconds_per_day(&mut self, log: &EventLog) -> Option<f64> {
+        let times: Vec<i64> = self.played_commits(log).iter().map(|c| c.1).collect();
+        crate::pace::seconds_per_day(&times, f64::from(self.settings.auto_skip_seconds))
     }
 
     /// `appFinished`: a stop condition latched and every user is gone
@@ -956,15 +979,35 @@ impl Simulation {
         // Only a complete log has a fixed denominator: while it streams in,
         // `total_bytes` grows with every batch and the position would jump
         // backwards. Gource shows no position for a log it cannot seek.
-        let fraction = if self.initialised && log.is_complete() {
+        let seekable = self.initialised && log.is_complete();
+        let log_fraction = if seekable {
             log.fraction_at_index(next)
         } else {
             0.0
         };
+        let (position, length) = if seekable {
+            let next = self.commit_queue.front().copied().unwrap_or(self.cursor);
+            (
+                self.timeline.position(next, self.currtime, self.lasttime),
+                self.timeline.length(),
+            )
+        } else {
+            (0.0, 0.0)
+        };
+        let scale = f64::from(self.settings.time_scale);
         SimStatus {
             current_time: self.currtime,
             display_date: self.display_date.clone(),
-            fraction,
+            fraction: if length > 0.0 {
+                (position / length) as f32
+            } else if seekable && next >= log.commit_count() {
+                1.0
+            } else {
+                0.0
+            },
+            log_fraction,
+            position: position / scale,
+            length: length / scale,
             seekable: self.can_seek(log),
             paused: self.paused,
             finished: self.is_finished(log),
@@ -992,27 +1035,26 @@ impl Simulation {
         }
     }
 
-    /// Date of the commit at `fraction` of the log, formatted like the
-    /// slider caption (`Gource::dateAtPosition`: `"%A, %d %B, %Y"` of the
-    /// first valid commit within 500 of the position). `None` for
-    /// `fraction >= 1`, an incomplete log, or no valid commit.
-    pub fn date_at(&self, log: &EventLog, fraction: f32) -> Option<String> {
+    /// Date at `fraction` of the run's playback time, formatted like the
+    /// slider caption (`Gource::dateAtPosition`: `"%A, %d %B, %Y"`). `None`
+    /// for `fraction >= 1`, an incomplete log, or one with nothing to play.
+    pub fn date_at(&mut self, log: &EventLog, fraction: f64) -> Option<String> {
         // `percent < 1.0` in the C++ (false for NaN too)
-        if fraction.partial_cmp(&1.0) != Some(std::cmp::Ordering::Less)
-            || !log.is_complete()
-            || log.is_empty()
-        {
+        if fraction.partial_cmp(&1.0) != Some(std::cmp::Ordering::Less) || !log.is_complete() {
             return None;
         }
-        let start = log.index_at_fraction(fraction);
-        let end = (start + 500).min(log.commit_count());
-        let index = (start..end).find(|&i| self.filters.commit_is_valid_cached(log, i))?;
+        let timeline = self.timeline(log);
+        if timeline.plays().is_empty() {
+            return None;
+        }
+        let seconds = timeline.length() * fraction.max(0.0);
+        let time = timeline.clock(timeline.find(seconds), seconds);
         let mut date = String::new();
         format_time(
             &mut date,
             SLIDER_DATE_FORMAT,
-            log.commit(index).timestamp,
-            self.settings.utc_offset_at(log.commit(index).timestamp),
+            time,
+            self.settings.utc_offset_at(time),
         );
         Some(date)
     }
@@ -1120,15 +1162,22 @@ impl Simulation {
         self.cursor = log.index_at_fraction(fraction);
         if log.has_pr() {
             self.fold_pr_prefix(log, self.cursor);
-            for index in 0..self.cursor {
-                if self.visible_commit(log, index) {
-                    let attrs = log.commit(index).attrs;
-                    self.note_set(log, attrs);
-                    self.count_played(attrs);
-                }
-            }
-        } else {
+        }
+        self.count_prefix(log);
+    }
+
+    /// Count the commits before the cursor as played.
+    fn count_prefix(&mut self, log: &EventLog) {
+        if !log.has_pr() {
             self.seed_played(log, self.cursor);
+            return;
+        }
+        for index in 0..self.cursor {
+            if self.visible_commit(log, index) {
+                let attrs = log.commit(index).attrs;
+                self.note_set(log, attrs);
+                self.count_played(attrs);
+            }
         }
     }
 
@@ -1777,7 +1826,15 @@ impl Simulation {
         if !self.tree.files.contains(file) {
             return;
         }
+        // remove from any users with actions against this file
+        for &u in self.user_map.values() {
+            self.users[u].file_removed(file);
+        }
+        self.erase_file(file);
+    }
 
+    /// [`Simulation::delete_file`] of a file no user has an action against.
+    fn erase_file(&mut self, file: FileId) {
         if let Some(key) = self.tree.files[file].pr_key {
             self.pr_files.remove(&key);
         }
@@ -1788,11 +1845,6 @@ impl Simulation {
         }
         if self.selected_file == Some(file) {
             self.select_file(None);
-        }
-
-        // remove from any users with actions against this file
-        for &u in self.user_map.values() {
-            self.users[u].file_removed(file);
         }
 
         if let Some(entry) = self.file_key.get_mut(self.tree.files[file].ext.as_str()) {

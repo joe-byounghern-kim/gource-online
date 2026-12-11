@@ -102,6 +102,10 @@ function hashColour(text: string, seed: number, mix = 0): string {
   return `rgb(${c[0]},${c[1]},${c[2]})`;
 }
 
+/** Gource's default speed, which `seconds-per-day=auto` is here. */
+const MOCK_SECONDS_PER_DAY = 10;
+/** What the status says of the run's length. */
+const MOCK_SECONDS_PER_COMMIT = 5;
 const ACTION_COLOURS: Record<string, string> = { A: '#40ff40', M: '#ffa500', D: '#ff3030' };
 
 export class MockEngine implements GourceApp {
@@ -231,8 +235,13 @@ export class MockEngine implements GourceApp {
     this.draw(dt);
   }
 
+  suited_seconds_per_day(): number | undefined {
+    return this.commits.length > 1 ? MOCK_SECONDS_PER_DAY : undefined;
+  }
+
   private advance(dt: number): void {
-    const secondsPerDay = Math.max(this.num('seconds-per-day'), 0.01);
+    // `auto`: the placeholder plays at Gource's own speed.
+    const secondsPerDay = Math.max(this.num('seconds-per-day') || MOCK_SECONDS_PER_DAY, 0.01);
     const scale = Math.max(this.num('time-scale'), 0.01);
     this.simTime += (dt * scale * 86400) / secondsPerDay;
     const next = this.commits[this.played];
@@ -468,6 +477,8 @@ export class MockEngine implements GourceApp {
       case 'range':
         // As in the engine, an empty font scale goes back to Gource's automatic one (the default here).
         if (name === 'font-scale' && value.trim() === '') break;
+        // As in the engine, the speed that suits the history.
+        if (name === 'seconds-per-day' && value.trim() === 'auto') break;
         if (!Number.isFinite(Number(value)) || value.trim() === '') throw invalid('expected a number');
         break;
       case 'bool':
@@ -585,6 +596,9 @@ export class MockEngine implements GourceApp {
       date: total > 0 ? formatGourceDate(this.simTime) : '',
       time: Math.floor(this.simTime),
       fraction: total > 0 ? this.played / total : 0,
+      log_fraction: total > 0 ? this.played / total : 0,
+      position: this.complete ? this.played * MOCK_SECONDS_PER_COMMIT : 0,
+      length: this.complete ? total * MOCK_SECONDS_PER_COMMIT : 0,
       seekable: this.complete,
       paused: this.paused,
       finished: this.complete && this.played >= total,

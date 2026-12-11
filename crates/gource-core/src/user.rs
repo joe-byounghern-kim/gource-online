@@ -238,6 +238,14 @@ impl RUser {
         self.active_actions.retain(|a| a.target != f);
     }
 
+    /// Forget every action, pending or on screen (a seek).
+    pub(crate) fn clear_actions(&mut self) {
+        self.actions.clear();
+        self.active_actions.clear();
+        self.action_count = 0;
+        self.active_count = 0;
+    }
+
     /// `getActionCount()`.
     pub(crate) fn action_count_total(&self) -> usize {
         self.action_count.wrapping_add(self.active_count)

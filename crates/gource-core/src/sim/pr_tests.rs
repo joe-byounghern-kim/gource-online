@@ -311,7 +311,7 @@ fn straight_play_start_and_seek_match_lifecycle_age_and_hud_at_boundary() {
     let mut started = Simulation::new(seeded_settings);
     run(&mut started, &log, 1);
     let mut sought = Simulation::new(s);
-    sought.seek(&log, log.fraction_at_index(3));
+    sought.seek(&log, 1.0);
     run(&mut sought, &log, 1);
     let truth = *played.pr_node_by_path(path).unwrap();
     let flow = played.pr_flow_stats(&log);

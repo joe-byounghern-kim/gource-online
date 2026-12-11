@@ -35,7 +35,7 @@ export const STYLE_PRESETS: readonly StylePreset[] = [
     label: 'Calm',
     intent: 'Slow and quiet, for a background or a long watch.',
     options: {
-      'seconds-per-day': '20',
+      'time-scale': '0.5',
       'bloom-intensity': '0.3',
       'disable-auto-rotate': 'true',
       'max-user-speed': '250',
@@ -47,7 +47,6 @@ export const STYLE_PRESETS: readonly StylePreset[] = [
     label: 'Clear',
     intent: 'What changed, where and by whom.',
     options: {
-      'seconds-per-day': '4',
       'bloom-intensity': '0.4',
       key: 'true',
       'highlight-dirs': 'true',
@@ -92,6 +91,12 @@ const NOT_STYLE: ReadonlySet<string> = new Set([
   'pull-request-style',
   'pull-request-mode',
 ]);
+
+/**
+ * The playback speed: a style sets it (Calm is slow), but it is no part of the look. A viewer who then plays it
+ * faster still sees that style.
+ */
+const SPEED_OPTIONS: ReadonlySet<string> = new Set(['seconds-per-day', 'time-scale']);
 
 /** The options a style sets. */
 export const STYLE_OPTIONS: readonly string[] = OPTION_DEFS.filter(
@@ -160,6 +165,7 @@ export function styleState(values: ReadonlyMap<string, string>): StyleState {
   const mouse = hidesMouse(values.get('hide') ?? '');
   const shows = (preset: StylePreset | null) =>
     STYLE_OPTIONS.every((name) => {
+      if (SPEED_OPTIONS.has(name)) return true;
       const current = values.get(name) ?? OPTIONS_BY_NAME.get(name)?.default ?? '';
       return comparable(name, current, mouse) === comparable(name, styleValue(preset, name), mouse);
     });
@@ -186,6 +192,8 @@ export function styleStartOptions(
   if (!preset) return { ...options };
   const start: Record<string, string> = {};
   for (const [name, value] of Object.entries(preset.options)) {
+    // A speed of the link's is all of its speed: Calm's half would halve it.
+    if (SPEED_OPTIONS.has(name) && [...SPEED_OPTIONS].some((speed) => Object.hasOwn(options, speed))) continue;
     if (!isDefault(name, value)) start[name] = value;
   }
   Object.assign(start, options);

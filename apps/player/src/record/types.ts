@@ -102,6 +102,8 @@ export interface RecordFactory {
   createMuxer(config_json: string, avcc: Uint8Array, recipe?: Uint8Array): MuxerLike;
   /** `record_plan`: the plan without forking; an empty range is reported, not thrown. */
   plan(app: GourceApp, options_json: string): string;
+  /** `record_seconds_per_day`: the speed for a video of about `seconds`; undefined for a range with no length to set. */
+  secondsPerDay(app: GourceApp, options_json: string, seconds: number): number | undefined;
   /** `parse_record_options`: validated, normalised `{name: value}`. */
   parseOptions(pairs_json: string): string;
   createEncoder(callbacks: EncoderCallbacks): EncoderLike;

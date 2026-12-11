@@ -94,7 +94,10 @@ async function configure(page: Page, spec: RunSpec): Promise<{ frames: number; u
   await expect(dialog).toBeVisible();
   await dialog.locator(`input[name="rec-size"][value="${spec.size}"]`).check();
   await dialog.locator(`input[name="rec-fps"][value="${spec.fps ?? '60'}"]`).check();
-  if (spec.spd) await dialog.locator('#rec-in-spd').fill(spec.spd);
+  if (spec.spd) {
+    await dialog.locator('input[name="rec-length"][value="speed"]').check();
+    await dialog.locator('#rec-in-spd').fill(spec.spd);
+  }
   if (spec.maxSeconds) await dialog.locator('#rec-in-max').fill(spec.maxSeconds);
   if (spec.layout || spec.metadata) await dialog.locator('.rec-details').evaluate((d) => ((d as HTMLDetailsElement).open = true));
   if (spec.layout) await dialog.locator('#rec-sel-layout').selectOption(spec.layout);

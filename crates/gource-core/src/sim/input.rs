@@ -283,7 +283,11 @@ impl Simulation {
             'z' => self.tree.config.gravity = !self.tree.config.gravity,
             's' => self.recolour = true,
             '=' | '+' => {
-                s.days_per_second = if s.days_per_second >= 1.0 {
+                // Port difference: Gource would bring a speed above 30 days
+                // a second (an option, or one chosen for the log) down to 30.
+                s.days_per_second = if s.days_per_second >= 30.0 {
+                    s.days_per_second
+                } else if s.days_per_second >= 1.0 {
                     cpp_min(30.0, libm::floorf(s.days_per_second) + 1.0)
                 } else {
                     cpp_min(1.0, s.days_per_second * 2.0)

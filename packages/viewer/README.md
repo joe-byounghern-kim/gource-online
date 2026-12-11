@@ -50,7 +50,7 @@ viewer.start();                      // the render loop, when the page shows it
 
 - `canvas`: the canvas; the page may label it.
 - `engine`: the `GourceApp`, for options (`set_option`, `get_option`, `restart`), playback
-  (`set_paused`, `seek`, `date_at`), and recording.
+  (`set_paused`, `seek`, `date_at`, whose positions are shares of the run's playback time), and recording.
 - `status()`: the parsed engine status, or null.
 - `playing`: whether the render loop runs.
 - `keyScope`: one more element whose key presses count as aimed at the visualisation, besides the

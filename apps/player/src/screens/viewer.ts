@@ -7,7 +7,7 @@ import '../styles/theme.css';
 import '../styles/viewer.css';
 import { append, h, icon } from '../dom';
 import { parseStatus, type EngineStatus, type GourceApp, type GourceViewerElement } from '@gource-online/viewer';
-import { formatBytes, formatCount } from '../format';
+import { formatBytes, formatClock, formatCount } from '../format';
 import { OPTION_DEFS, OPTIONS_BY_NAME, RESTART_OPTIONS, isDefault, normaliseValue } from '@gource-online/viewer/options';
 import { prRecordingLocked } from '../pr-mode';
 import { hostLabel, loadingFraction, type PlaybackState } from '../playback';
@@ -29,9 +29,24 @@ import { RecordFeature } from '../record/feature';
 import type { RecordUrlParams } from '../record/options';
 import type { RecordSource } from '../record/types';
 
-const SPEED_PRESETS = [0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30];
+/**
+ * The speeds offered. Normal plays the whole history in 20 seconds to 2 minutes, by its number of commits
+ * (`seconds-per-day=auto`); the others are Gource's time scale on that, so people and beams speed up with the dates.
+ * Any other speed (a link's, the panel's, the keys') shows as a fourth choice.
+ */
+const SPEEDS = [
+  { id: 'slow', label: 'Slow', timeScale: '0.5' },
+  { id: 'normal', label: 'Normal', timeScale: '1' },
+  { id: 'fast', label: 'Fast', timeScale: '2' },
+] as const;
 const STATUS_INTERVAL_MS = 250;
 const SEEK_STEPS = 10000;
+/** The width of its thumb (viewer.css). */
+const SEEK_THUMB_PX = 14;
+/** A seek that takes longer than this waits for the end of a drag, which then shows only the date. */
+const SLOW_SEEK_MS = 50;
+/** Seconds of playback an arrow key moves the seek bar. */
+const SEEK_KEY_SECONDS = 5;
 const RECORDING_LOCKED = 'Recording in progress: the live view is paused; this changes nothing in the video.';
 
 /** Options Gource's keys change inside the engine (`Gource::keyPress`); read back after a key press. */
@@ -48,8 +63,8 @@ const KEY_OPTIONS = [
 ];
 
 /** `0.33333334` → `0.333`: speed labels stay short whatever the engine computed. */
-function speedLabel(n: number): string {
-  return `${Number(n.toPrecision(3))} s/day`;
+function short(n: number): string {
+  return String(Number(n.toPrecision(3)));
 }
 
 export interface ViewerOptions {
@@ -115,7 +130,13 @@ export class ViewerScreen {
    */
   private motionChosen: boolean;
   private statusTimer: number | undefined;
+  /** The seek bar is being dragged. */
   private seeking = false;
+  /** A drag holds playback: whether it was paused before. */
+  private pausedBeforeDrag: boolean | null = null;
+  /** Where a drag is, while the seek there waits for its end. */
+  private pendingSeek: number | null = null;
+  private lastSeekMs = 0;
   private lastStatus: EngineStatus | null = null;
   private disposed = false;
   /** The history stopped loading part-way (the session failed after the viewer appeared). */
@@ -181,8 +202,8 @@ export class ViewerScreen {
     this.seekTip = h('span.seek-tip', { hidden: true, role: 'tooltip' });
     this.speed = h(
       'select.speed',
-      { 'aria-label': 'Seconds per day', title: 'Seconds per day (seconds-per-day)' },
-      ...SPEED_PRESETS.map((v) => h('option', { value: String(v) }, speedLabel(v))),
+      { 'aria-label': 'Speed', title: 'Speed' },
+      ...SPEEDS.map((s) => h('option', { value: s.id }, s.label)),
     );
     this.statusLine = h('div.status-line', { 'aria-live': 'off' });
     this.loadingFill = h('span.mini-progress-fill');
@@ -257,10 +278,7 @@ export class ViewerScreen {
 
     if (opts.about) this.panel.el.append(opts.about);
 
-    this.speed.addEventListener('change', () => {
-      const v = this.speed.value;
-      if (this.setOption('seconds-per-day', v) === null) this.panel.setValue('seconds-per-day', v);
-    });
+    this.speed.addEventListener('change', () => this.chooseSpeed(this.speed.value));
     this.syncSpeed();
     this.bindSeek();
     this.bindInput();
@@ -285,11 +303,13 @@ export class ViewerScreen {
       } catch (err) {
         console.warn(`Ignoring option ${def.name}=${value}:`, err);
         this.values.delete(def.name);
+        if (def.engineDefault !== undefined) engine.set_option(def.name, def.default);
         this.panel.setValue(def.name, def.default);
         this.ai.setValue(def.name, def.default);
       }
     }
     this.ai.attach(engine);
+    this.syncSpeed();
     this.applyHide();
     this.notifyOptions();
     this.followReducedMotion(engine);
@@ -345,7 +365,7 @@ export class ViewerScreen {
     if (name === 'decor-motion') this.motionChosen = true;
     if (effect === 'restart' && OPTIONS_BY_NAME.get(name)?.section !== 'filters') engine.restart();
     if (this.recording) engine.set_paused(true);
-    if (name === 'seconds-per-day') this.syncSpeed();
+    if (name === 'seconds-per-day' || name === 'time-scale') this.syncSpeed();
     if (name === 'hide' || name === 'hide-pull-requests') {
       const hide = engine.get_option('hide') ?? '';
       const hidden = engine.get_option('hide-pull-requests') ?? 'false';
@@ -560,6 +580,8 @@ export class ViewerScreen {
     if (this.incomplete) return;
     this.incomplete = true;
     this.loadingBox.hidden = true;
+    // The speed that suits what arrived: the engine chooses by itself only once a log is complete.
+    if (this.value('seconds-per-day') === 'auto') this.engine?.set_option('seconds-per-day', 'auto');
     const commits = formatCount(state.loading.commits);
     this.incompleteNote.replaceChildren(
       `History incomplete · ${commits} commits loaded`,
@@ -607,9 +629,10 @@ export class ViewerScreen {
     if (this.recording && !status.paused) this.engine?.set_paused(true);
     // Some key effects land on the next tick (the `s` recolour picks a new seed then).
     this.syncFromEngine();
-    this.playBtn.replaceChildren(icon(status.paused ? 'play' : 'pause'));
-    this.playBtn.setAttribute('aria-label', status.paused ? 'Play' : 'Pause');
-    this.playBtn.dataset.paused = String(status.paused);
+    const paused = this.pausedBeforeDrag ?? status.paused;
+    this.playBtn.replaceChildren(icon(paused ? 'play' : 'pause'));
+    this.playBtn.setAttribute('aria-label', paused ? 'Play' : 'Pause');
+    this.playBtn.dataset.paused = String(paused);
     this.seek.disabled = !status.seekable || this.recording;
     this.seek.title = this.recording
       ? RECORDING_LOCKED
@@ -618,11 +641,17 @@ export class ViewerScreen {
       : this.incomplete
         ? 'Seeking is unavailable: the history did not load completely'
         : 'Seeking unlocks once the whole history has loaded';
-    if (!this.seeking) this.seek.value = String(Math.round(status.fraction * SEEK_STEPS));
-    this.seek.style.setProperty('--fill', `${(status.fraction * 100).toFixed(2)}%`);
+    if (!this.seeking) {
+      this.seek.value = String(Math.round(status.fraction * SEEK_STEPS));
+      this.seek.style.setProperty('--fill', `${(status.fraction * 100).toFixed(2)}%`);
+    }
+    const time = status.length ? [formatClock(status.position ?? 0), formatClock(status.length)] : null;
+    if (time) this.seek.setAttribute('aria-valuetext', time.join(' of '));
+    else this.seek.removeAttribute('aria-valuetext');
 
     const played = status.commits_loaded > 0 ? `${formatCount(status.commits_played)} / ${formatCount(status.commits_loaded)} commits` : 'No commits yet';
     this.statusLine.replaceChildren(
+      ...(time ? [h('span.status-time', { 'data-stat': 'time' }, time.join(' / '))] : []),
       h('span.status-date', {}, status.date || '—'),
       h('span.status-sep', { 'aria-hidden': 'true' }),
       h('span', { 'data-stat': 'commits' }, played),
@@ -672,34 +701,64 @@ export class ViewerScreen {
     this.pollStatus();
   }
 
-  private syncSpeed(): void {
-    const value = this.values.get('seconds-per-day') ?? OPTIONS_BY_NAME.get('seconds-per-day')!.default;
-    const n = Number(value);
-    if (!SPEED_PRESETS.includes(n) && ![...this.speed.options].some((o) => o.value === String(n))) {
-      const custom = h('option', { value: String(n), 'data-custom': 'true' }, speedLabel(n));
-      this.speed.querySelector('[data-custom]')?.remove();
-      const after = [...this.speed.options].find((o) => Number(o.value) > n);
-      this.speed.insertBefore(custom, after ?? null);
+  /** A value the options have now, in a form that compares. */
+  private value(name: string): string {
+    return normaliseValue(name, this.values.get(name) ?? OPTIONS_BY_NAME.get(name)?.default ?? '');
+  }
+
+  private chooseSpeed(id: string): void {
+    const speed = SPEEDS.find((s) => s.id === id);
+    if (speed) {
+      for (const [name, value] of [['seconds-per-day', 'auto'], ['time-scale', speed.timeScale]] as const) {
+        if (this.value(name) !== value && this.setOption(name, value) === null) this.panel.setValue(name, value);
+      }
     }
-    this.speed.value = String(n);
+    this.syncSpeed();
+  }
+
+  private syncSpeed(): void {
+    const perDay = this.value('seconds-per-day');
+    const scale = this.value('time-scale');
+    const speed = SPEEDS.find((s) => perDay === 'auto' && s.timeScale === scale);
+    this.speed.querySelector('[data-custom]')?.remove();
+    if (!speed) {
+      const label = [perDay === 'auto' ? '' : `${short(Number(perDay))} s/day`, scale === '1' ? '' : `${short(Number(scale))}×`];
+      this.speed.append(h('option', { value: 'custom', 'data-custom': 'true' }, label.filter((part) => part !== '').join(' · ')));
+    }
+    this.speed.value = speed?.id ?? 'custom';
   }
 
   private bindSeek(): void {
     const seek = this.seek;
     const fractionAt = (clientX: number) => {
+      // The middle of the thumb is the position: it stops half its width from either end.
       const rect = seek.getBoundingClientRect();
-      return Math.min(1, Math.max(0, (clientX - rect.left) / Math.max(1, rect.width)));
+      return Math.min(1, Math.max(0, (clientX - rect.left - SEEK_THUMB_PX / 2) / Math.max(1, rect.width - SEEK_THUMB_PX)));
     };
-    seek.addEventListener('pointerdown', () => (this.seeking = true));
-    const end = () => (this.seeking = false);
+    seek.addEventListener('pointerdown', () => (this.seeking = !seek.disabled));
+    const end = () => this.endDrag();
     seek.addEventListener('pointerup', end);
     seek.addEventListener('pointercancel', end);
     seek.addEventListener('change', end);
     seek.addEventListener('input', () => {
       if (!this.engine || seek.disabled || this.recording) return;
       const fraction = Number(seek.value) / SEEK_STEPS;
-      this.engine.seek(fraction);
       seek.style.setProperty('--fill', `${(fraction * 100).toFixed(2)}%`);
+      if (this.seeking && this.pausedBeforeDrag === null) {
+        // Playback holds while the bar is dragged: it would run on from under the pointer.
+        this.pausedBeforeDrag = this.lastStatus?.paused ?? false;
+        this.engine.set_paused(true);
+      }
+      if (this.seeking && this.lastSeekMs > SLOW_SEEK_MS) this.pendingSeek = fraction;
+      else this.seekTo(fraction);
+    });
+    seek.addEventListener('keydown', (e) => {
+      const direction = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 }[e.key];
+      const length = this.lastStatus?.length;
+      if (!direction || !length || e.ctrlKey || e.metaKey || e.altKey) return;
+      e.preventDefault();
+      seek.value = String(Number(seek.value) + (direction * SEEK_KEY_SECONDS * SEEK_STEPS) / length);
+      seek.dispatchEvent(new Event('input'));
     });
     const wrap = seek.parentElement ?? seek;
     seek.addEventListener('pointermove', (e) => {
@@ -707,13 +766,32 @@ export class ViewerScreen {
       const f = fractionAt(e.clientX);
       const date = this.engine.date_at(f);
       if (!date) return;
-      this.seekTip.textContent = date;
+      const length = this.lastStatus.length;
+      this.seekTip.textContent = length ? `${formatClock(f * length)} · ${date}` : date;
       this.seekTip.hidden = false;
       const rect = seek.getBoundingClientRect();
       const wrapRect = wrap instanceof HTMLElement ? wrap.getBoundingClientRect() : rect;
       this.seekTip.style.left = `${e.clientX - wrapRect.left}px`;
     });
     seek.addEventListener('pointerleave', () => (this.seekTip.hidden = true));
+  }
+
+  private seekTo(fraction: number): void {
+    const started = performance.now();
+    this.engine?.seek(fraction);
+    this.lastSeekMs = performance.now() - started;
+    this.pollStatus();
+  }
+
+  /** The seek bar is let go: what the drag held back happens. */
+  private endDrag(): void {
+    this.seeking = false;
+    const { pendingSeek, pausedBeforeDrag } = this;
+    this.pendingSeek = null;
+    this.pausedBeforeDrag = null;
+    if (pausedBeforeDrag !== null && !this.recording) this.engine?.set_paused(pausedBeforeDrag);
+    if (pendingSeek !== null) this.seekTo(pendingSeek);
+    else if (pausedBeforeDrag !== null) this.pollStatus();
   }
 
   // --- input ---

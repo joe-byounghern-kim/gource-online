@@ -102,6 +102,12 @@ Time: `runtime += min(dt, 1/60) * time_scale`; simulation clock
 jumps to the next commit. Non-monotonic timestamps rewind `currtime` unless
 `--no-time-travel`. When exporting video, dt is fixed to the frame rate.
 
+In the browser, Gource's clamp would make a display slower than 60 fps play slower too, so the web
+engine (`gource-web/src/engine.rs`) runs up to four ticks of at most 1/60 s a frame while they fit in
+8 ms. `seconds-per-day=auto`, also web only, is the speed `gource-core/src/pace.rs` finds for the log:
+the whole history in 20 s to 2 min by its number of commits, counting a quiet stretch as no longer than
+auto-skip lets it be.
+
 Entities (all live in a 2D plane at z=0; the camera is a perspective camera looking down -z):
 
 - **RDirNode** (`dirnode.cpp`, the heart of the layout). A tree keyed by absolute path in the

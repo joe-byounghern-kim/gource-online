@@ -21,6 +21,7 @@
 //! - [`settings`]: Gource's tunables, addressed by Gource option names.
 //! - [`style`]: the contributor style rules (AI decorations).
 //! - [`input`]: pointer and keyboard events delivered by the host.
+//! - [`pace`]: the playback speed that suits a history;
 //! - [`sim`]: the [`sim::Simulation`] facade (`Gource::logic` and the read side
 //!   of `Gource::draw`).
 //! - [`view`]: the per-frame [`view::SceneView`] consumed by `gource-render`.
@@ -35,6 +36,7 @@ pub mod agents;
 pub mod avatar;
 pub mod events;
 pub mod input;
+pub mod pace;
 pub mod pr_style;
 pub mod pull_request;
 pub mod settings;

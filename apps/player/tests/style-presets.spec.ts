@@ -47,7 +47,7 @@ test('the picker sets every style option, shows Custom after a change, and Defau
   await expect(choice(style, 'Calm')).toBeChecked();
   expect((await setOptionCalls(page)).slice(before)).toEqual([
     ['bloom-intensity', '0.3'],
-    ['seconds-per-day', '20'],
+    ['time-scale', '0.5'],
     ['disable-auto-rotate', 'true'],
     ['max-user-speed', '250'],
     ['hide', 'filenames,progress'],
@@ -56,12 +56,12 @@ test('the picker sets every style option, shows Custom after a change, and Defau
   // The controls, the speed menu, the seek bar (Gource's progress bar), the link and the stored choice follow.
   await expect(page.locator('[data-option="bloom-intensity"]')).toHaveValue('0.3');
   await expect(page.locator('[data-hide="filenames"]')).toBeChecked();
-  await expect(page.locator('select.speed')).toHaveValue('20');
+  await expect(page.locator('select.speed')).toHaveValue('slow');
   await expect(page.locator('.seek-wrap')).toHaveClass(/is-concealed/);
   // No style hides the mouse pointer.
   await expect(page.locator('[data-hide="mouse"]')).not.toBeChecked();
   await expect(page.locator('.gource-canvas')).not.toHaveClass(/hide-cursor/);
-  await expect.poll(() => link(page).get('o.seconds-per-day')).toBe('20');
+  await expect.poll(() => link(page).get('o.time-scale')).toBe('0.5');
   expect(link(page).get('o.hide')).toBe('filenames,progress');
   expect(await stored(page)).toBe('calm');
 
@@ -79,7 +79,7 @@ test('the picker sets every style option, shows Custom after a change, and Defau
   await expect(choice(style, 'Custom')).toBeHidden();
   expect((await setOptionCalls(page)).slice(before)).toEqual([
     ['bloom-intensity', '0.4'],
-    ['seconds-per-day', '4'],
+    ['time-scale', '1'],
     ['max-user-speed', '500'],
     ['hide', ''],
     ['key', 'true'],
@@ -96,7 +96,6 @@ test('the picker sets every style option, shows Custom after a change, and Defau
   await expect(choice(style, 'Default')).toBeChecked();
   expect((await setOptionCalls(page)).slice(before)).toEqual([
     ['bloom-intensity', '0.75'],
-    ['seconds-per-day', '10'],
     ['disable-auto-rotate', 'false'],
     ['key', 'false'],
     // Gource's automatic font scale, which only an empty value brings back.
@@ -152,7 +151,7 @@ test('the mouse is the viewer\'s: no style hides it, and one the viewer hid stay
   await choice(await openStyles(page), 'Calm').check();
   await openViewer(page, { hide: 'mouse' });
   expect(await setOptionCalls(page)).toEqual(expect.arrayContaining([
-    ['seconds-per-day', '20'],
+    ['time-scale', '0.5'],
     ['hide', 'filenames,progress,mouse'],
   ]));
   const style = await openStyles(page);
@@ -178,7 +177,7 @@ test('the mouse is the viewer\'s: no style hides it, and one the viewer hid stay
 });
 
 test('a link made while Calm hid the mouse opens in Calm with the mouse still hidden', async ({ page }) => {
-  await openViewer(page, { 'seconds-per-day': '20', 'bloom-intensity': '0.3', 'disable-auto-rotate': 'true', 'max-user-speed': '250', hide: 'filenames,progress,mouse' });
+  await openViewer(page, { 'time-scale': '0.5', 'bloom-intensity': '0.3', 'disable-auto-rotate': 'true', 'max-user-speed': '250', hide: 'filenames,progress,mouse' });
   const style = await openStyles(page);
   await expect(choice(style, 'Calm')).toBeChecked();
   await expect(page.locator('[data-hide="mouse"]')).toBeChecked();
@@ -201,7 +200,7 @@ test('the picker is a labelled group of radios that the keyboard chooses from', 
   await page.keyboard.press('ArrowRight');
   await expect(choice(style, 'Calm')).toBeChecked();
   await expect(choice(style, 'Calm')).toBeFocused();
-  await expect(page.locator('select.speed')).toHaveValue('20');
+  await expect(page.locator('select.speed')).toHaveValue('slow');
   await page.keyboard.press('ArrowRight');
   await expect(choice(style, 'Clear')).toBeChecked();
   await page.keyboard.press('ArrowRight');
@@ -234,7 +233,6 @@ test('a style the engine refuses part-way puts back exactly what was there', asy
   await expect(choice(style, 'Default')).toBeChecked();
   expect((await setOptionCalls(page)).slice(before)).toEqual([
     ['bloom-intensity', '0.4'],
-    ['seconds-per-day', '4'],
     ['disable-auto-rotate', 'true'],
     ['key', 'true'],
     ['font-scale', '1.2'],
@@ -244,12 +242,11 @@ test('a style the engine refuses part-way puts back exactly what was there', asy
     ['font-scale', '1'],
     ['key', 'false'],
     ['disable-auto-rotate', 'false'],
-    ['seconds-per-day', '10'],
     ['bloom-intensity', '0.75'],
   ]);
   await expect(page.locator('[data-option="font-scale"]')).toHaveValue('1');
   await expect(page.locator('[data-option="key"]')).not.toBeChecked();
-  await expect(page.locator('select.speed')).toHaveValue('10');
+  await expect(page.locator('select.speed')).toHaveValue('normal');
   expect(page.url()).toBe(href);
   expect(await stored(page)).toBeNull();
 });
@@ -280,8 +277,11 @@ test('the remembered style opens a log that sets no style; a link with a style o
   ]));
   await expect(choice(await openStyles(page), 'Abstract')).toBeChecked();
 
-  // A link that sets a style option shows the view it was made with.
+  // A link that sets a style option shows the view it was made with; a speed is one, though no part of the look.
   await openViewer(page, { 'seconds-per-day': '1' });
+  expect((await setOptionCalls(page)).map(([name]) => name)).not.toContain('bloom-intensity');
+  await expect(choice(await openStyles(page), 'Default')).toBeChecked();
+  await openViewer(page, { 'user-scale': '2' });
   expect((await setOptionCalls(page)).map(([name]) => name)).not.toContain('bloom-intensity');
   await expect(choice(await openStyles(page), 'Custom')).toBeChecked();
   expect(await stored(page)).toBe('abstract');
@@ -290,7 +290,6 @@ test('the remembered style opens a log that sets no style; a link with a style o
 test('?preset= opens a link in that style, whose link then holds the options; an unknown name is ignored', async ({ page }) => {
   await openViewer(page, {}, 'mock=1&preset=clear');
   expect(await setOptionCalls(page)).toEqual(expect.arrayContaining([
-    ['seconds-per-day', '4'],
     ['key', 'true'],
     ['font-scale', '1.2'],
     ['dir-name-depth', '2'],
@@ -300,7 +299,6 @@ test('?preset= opens a link in that style, whose link then holds the options; an
   // The link drops the parameter for the options themselves, so the view survives a reload and later changes.
   await expect.poll(() => new URL(page.url()).search).toBe('?mock=1');
   expect(link(page).get('o.font-scale')).toBe('1.2');
-  expect(link(page).get('o.seconds-per-day')).toBe('4');
   // A link's style is not the viewer's choice.
   expect(await stored(page)).toBeNull();
   await page.reload();
@@ -310,14 +308,14 @@ test('?preset= opens a link in that style, whose link then holds the options; an
   // The link's hidden avatars join the style's own hidden elements.
   await openViewer(page, { hide: 'avatars' }, 'mock=1&preset=calm');
   expect(await setOptionCalls(page)).toEqual(expect.arrayContaining([
-    ['seconds-per-day', '20'],
+    ['time-scale', '0.5'],
     ['hide', 'filenames,progress,avatars'],
   ]));
   await expect(choice(await openStyles(page), 'Calm')).toBeChecked();
 
   await openViewer(page, {}, 'mock=1&preset=loud');
   await expect(choice(await openStyles(page), 'Default')).toBeChecked();
-  expect((await setOptionCalls(page)).map(([name]) => name)).not.toContain('seconds-per-day');
+  expect((await setOptionCalls(page)).map(([name]) => name)).not.toContain('time-scale');
 });
 
 test('the record dialog offers the built-in styles beside the saved presets', async ({ page }) => {
@@ -340,7 +338,7 @@ test('the record dialog offers the built-in styles beside the saved presets', as
   await expect(del).toBeDisabled();
 
   await presets.selectOption({ label: 'Calm' });
-  await expect(dialog.locator('#rec-in-spd')).toHaveValue('20');
+  await expect(dialog.locator('#rec-in-timeScale')).toHaveValue('0.5');
   await expect(shown('Date')).toBeChecked();
   await expect(shown('File names')).not.toBeChecked();
 
@@ -349,7 +347,7 @@ test('the record dialog offers the built-in styles beside the saved presets', as
   await dialog.getByRole('button', { name: 'Save preset' }).click();
   const saved = async () => JSON.parse((await page.evaluate(() => localStorage.getItem('gource.record.presets'))) ?? '{}') as Record<string, Record<string, string>>;
   expect((await saved())['quiet']).toMatchObject({
-    'seconds-per-day': '20',
+    'time-scale': '0.5',
     'bloom-intensity': '0.3',
     'max-user-speed': '250',
     'disable-auto-rotate': 'true',
@@ -359,9 +357,9 @@ test('the record dialog offers the built-in styles beside the saved presets', as
   await expect(presets.locator('optgroup[label="Saved presets"] option')).toHaveText(['quiet']);
 
   await presets.selectOption({ label: 'Default' });
-  await expect(dialog.locator('#rec-in-spd')).toHaveValue('10');
+  await expect(dialog.locator('#rec-in-timeScale')).toHaveValue('1');
   await presets.selectOption('quiet');
-  await expect(dialog.locator('#rec-in-spd')).toHaveValue('20');
+  await expect(dialog.locator('#rec-in-timeScale')).toHaveValue('0.5');
   await expect(del).toBeEnabled();
   await dialog.getByLabel('Preset name').fill('copy');
   await dialog.getByRole('button', { name: 'Save preset' }).click();
@@ -403,9 +401,9 @@ test('record dialog: a style keeps what the viewer hid; a saved preset replaces 
 
   // Current view: the live view's look again, after a style.
   await presets.selectOption({ label: 'Calm' });
-  await expect(dialog.locator('#rec-in-spd')).toHaveValue('20');
+  await expect(dialog.locator('#rec-in-timeScale')).toHaveValue('0.5');
   await presets.selectOption({ label: 'Current view' });
-  await expect(dialog.locator('#rec-in-spd')).toHaveValue('10');
+  await expect(dialog.locator('#rec-in-timeScale')).toHaveValue('1');
   expect(await save('back')).toEqual(start);
 
   // A saved preset brings back its look, never the options of a run it may hold.

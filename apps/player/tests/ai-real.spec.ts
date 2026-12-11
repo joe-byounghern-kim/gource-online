@@ -31,7 +31,7 @@ const setOption = (page: Page, name: string, value: string) =>
 
 async function open(page: Page, log: string, extra = ''): Promise<void> {
   // Without the player's default faces, which add the avatar block's draw command to every frame.
-  await page.goto(realLog(log, `avatar-faces=false${extra}`, `fixed-dt=${FIXED_DT}`));
+  await page.goto(realLog(log, `avatar-faces=false&seconds-per-day=10${extra}`, `fixed-dt=${FIXED_DT}`));
   await expect(page.locator('main[data-screen="viewer"]')).toBeVisible({ timeout: 60_000 });
   await expect.poll(async () => (await status(page)).seekable, { timeout: 60_000 }).toBe(true);
 }

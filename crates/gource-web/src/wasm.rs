@@ -216,6 +216,11 @@ impl GourceApp {
         self.engine.get_option(name)
     }
 
+    /// What `seconds-per-day=auto` stands for now; undefined without a history.
+    pub fn suited_seconds_per_day(&mut self) -> Option<f64> {
+        self.engine.suited_seconds_per_day()
+    }
+
     /// Frame the dirs under `dir` (for example `/owner:repo/`) instead of the
     /// whole tree; empty frames the whole tree. Viewer state, not an option.
     pub fn set_camera_focus(&mut self, dir: &str) {
@@ -242,7 +247,7 @@ impl GourceApp {
     }
 
     /// Date at `fraction` of the log, or "" when unknown.
-    pub fn date_at(&self, fraction: f64) -> String {
+    pub fn date_at(&mut self, fraction: f64) -> String {
         self.engine.date_at(fraction)
     }
 

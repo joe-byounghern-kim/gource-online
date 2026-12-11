@@ -27,6 +27,11 @@ export function formatElapsed(ms: number): string {
   return h > 0 ? `${h}:${pad(m % 60)}:${pad(s % 60)}` : `${m}:${pad(s % 60)}`;
 }
 
+/** `m:ss` or `h:mm:ss` of a duration in seconds. */
+export function formatClock(seconds: number): string {
+  return formatElapsed(Math.max(0, seconds) * 1000);
+}
+
 export function formatPercent(p: number): string {
   return `${Number.isInteger(p) || p >= 100 ? Math.round(p) : p.toFixed(1)}%`;
 }

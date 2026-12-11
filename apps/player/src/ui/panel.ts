@@ -245,8 +245,9 @@ export class ControlPanel {
         const out = h('output.range-value', { for: id });
         set = (v) => {
           const n = Number(v);
-          slider.value = String(toSlider(def, Number.isFinite(n) ? n : Number(def.default)));
-          out.textContent = formatRange(def, n);
+          // `auto` (the speed) is no place on the slider: its middle, until the viewer picks one.
+          slider.value = String(Number.isFinite(n) ? toSlider(def, n) : (Number(slider.min) + Number(slider.max)) / 2);
+          out.textContent = Number.isFinite(n) ? formatRange(def, n) : 'Auto';
         };
         slider.addEventListener('input', () => {
           const n = fromSlider(def, Number(slider.value));

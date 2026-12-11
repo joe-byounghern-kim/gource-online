@@ -30,7 +30,7 @@ use crate::record::encoder::{
     EncoderCandidate, LadderRequest, Level, Profile, bitrate_bps, codec_string, ladder,
     match_window, select_level, size_problem_at,
 };
-use crate::record::estimate::{Estimate, estimate};
+use crate::record::estimate::{Estimate, estimate, seconds_per_day_for};
 use crate::record::json::{self, Value, number, object, string};
 use crate::record::options::{LayoutChoice, MAX_MACROBLOCKS, MAX_SIDE, MIN_SIDE, RecordOptions};
 use crate::record::stop::StopRules;
@@ -259,6 +259,13 @@ impl RecordSetup {
 
     pub fn options(&self) -> &RecordOptions {
         &self.request.options
+    }
+
+    /// The seconds a day for a video of about `seconds`
+    /// ([`seconds_per_day_for`]).
+    pub fn seconds_per_day_for(&self, log: &EventLog, seconds: f64) -> Option<f64> {
+        let tail = self.options().tail_seconds;
+        seconds_per_day_for(log, &self.sim_settings, self.plan.fps, tail, seconds)
     }
 
     /// A fresh simulation of the run, sized for the output. The recorder and
