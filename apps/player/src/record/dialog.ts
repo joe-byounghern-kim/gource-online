@@ -13,7 +13,7 @@ import { failureCode } from '../events';
 import { playerHost } from '../host';
 import type { GourceApp } from '@gource-online/viewer';
 import { ApiError, parseWasmError, type WasmError } from '../errors';
-import { formatBytes, formatCount, formatElapsed } from '../format';
+import { formatBytes, formatClock as clock, formatCount, formatElapsed } from '../format';
 import { HIDE_ELEMENTS, isDefault } from '@gource-online/viewer/options';
 import { STYLE_HIDE_ELEMENTS, STYLE_OPTIONS, STYLE_PRESETS, stylePreset, styleValue, type StyleChoice, type StylePreset } from '../style-presets';
 import { Recording, type Progress, type RunResult } from './controller';
@@ -97,14 +97,17 @@ function errorText(e: WasmError): string {
   return ERROR_TEXT[e.code] ?? e.text;
 }
 
-/** `mm:ss` or `h:mm:ss` of a duration in seconds. */
-function clock(seconds: number): string {
-  return formatElapsed(Math.max(0, seconds) * 1000);
-}
-
 type Screen = 'config' | 'confirm' | 'progress' | 'done' | 'failed' | 'cancelled';
 type Range = 'all' | 'current' | 'dates';
 type Ends = 'tail' | 'until-left' | 'loop';
+
+/** Video lengths offered, in seconds. */
+const LENGTHS = ['30', '60', '90'] as const;
+const MAX_LENGTH = 14_400;
+/** What sets the speed: the live view's, a length (`custom`: the form's own), or the speed fields themselves. */
+type Length = 'screen' | (typeof LENGTHS)[number] | 'custom' | 'speed';
+/** A preset keeps the length asked for under this name; it is no option of the engine's. */
+const LENGTH_KEY = 'record-length';
 
 /** Everything the configuration screen edits. */
 interface Form {
@@ -112,6 +115,10 @@ interface Form {
   custom: string;
   fps: string;
   quality: string;
+  length: Length;
+  /** Seconds, for a `custom` length. */
+  seconds: string;
+  /** A number, whatever sets it. */
   spd: string;
   timeScale: string;
   autoSkip: string;
@@ -167,6 +174,9 @@ export class RecordDialog {
   private choicePromise: Promise<LadderChoice | null> | null = null;
   private choiceKey = '';
   private choiceDone = false;
+  /** The last length fitted, with the options it was fitted to, and the speed for it. */
+  private fitKey = '';
+  private fitSpeed = '';
   private exact: { json: string; result: PlannerResult } | null = null;
   private dryRunToken = 0;
   private previewToken = 0;
@@ -438,6 +448,61 @@ export class RecordDialog {
     }
   }
 
+  /** A speed in seconds: what `auto` stands for in this history. */
+  private secondsPerDay(value: string): string {
+    if (value !== 'auto') return value || '10';
+    return String(this.host.engine()?.suited_seconds_per_day() ?? 10);
+  }
+
+  private liveSpeed(): Pick<Form, 'spd' | 'timeScale' | 'autoSkip'> {
+    return {
+      spd: this.secondsPerDay(this.live_('seconds-per-day')),
+      timeScale: this.live_('time-scale') || '1',
+      autoSkip: this.live_('auto-skip-seconds') || '3',
+    };
+  }
+
+  /** After a style or preset has set the speed fields: they are still the live view's, or a speed of their own. A length asked for stays. */
+  private speedSet(): void {
+    const f = this.form;
+    if (f.length !== 'screen' && f.length !== 'speed') return;
+    const live = this.liveSpeed();
+    f.length = f.spd === live.spd && f.timeScale === live.timeScale && f.autoSkip === live.autoSkip ? 'screen' : 'speed';
+  }
+
+  /** The length asked for, in seconds; null when the speed decides. Throws for one that is no length. */
+  private targetSeconds(): number | null {
+    const { length, seconds } = this.form;
+    if (length === 'screen' || length === 'speed') return null;
+    const target = Number(length === 'custom' ? seconds.trim() || NaN : length);
+    if (target >= 1 && target <= MAX_LENGTH) return target;
+    throw new Error(`record_invalid_option: the 'length' must be 1 to ${MAX_LENGTH} seconds`);
+  }
+
+  /** Sets the speed for the length asked for. */
+  private fitLength(): void {
+    const target = this.targetSeconds();
+    if (target === null) return;
+    const options = this.options();
+    delete options['seconds-per-day'];
+    const json = JSON.stringify(options);
+    const key = `${target} ${json}`;
+    if (key !== this.fitKey) {
+      const speed = this.factory!.secondsPerDay(this.engine(), json, target);
+      this.fitKey = key;
+      this.fitSpeed = speed === undefined ? this.liveSpeed().spd : String(speed);
+    }
+    this.form.spd = this.fitSpeed;
+    this.showSpeed();
+  }
+
+  private showSpeed(): void {
+    for (const key of ['spd', 'timeScale', 'autoSkip'] as const) {
+      const input = this.refs[key];
+      if (input && input.value !== this.form[key]) input.value = this.form[key];
+    }
+  }
+
   private publicSource(): boolean {
     return this.host.source.kind === 'repo' && !this.host.source.private;
   }
@@ -462,9 +527,9 @@ export class RecordDialog {
       custom: size === 'custom' ? viewport : '',
       fps: rec('record-framerate'),
       quality: rec('record-quality'),
-      spd: this.live_('seconds-per-day') || '10',
-      timeScale: this.live_('time-scale') || '1',
-      autoSkip: this.live_('auto-skip-seconds') || '3',
+      length: 'screen',
+      seconds: '120',
+      ...this.liveSpeed(),
       range: start || stop ? 'dates' : 'all',
       startDate: start,
       stopDate: stop,
@@ -516,6 +581,12 @@ export class RecordDialog {
     return f.size;
   }
 
+  /** The live view's position as `start-position` takes it. */
+  private logFraction(): number {
+    const status = this.host.status();
+    return status?.log_fraction ?? status?.fraction ?? 0;
+  }
+
   /** The dialog's request: Gource overrides plus `record-*` options (recording.md section 5.2). */
   private options(): Record<string, string> {
     const f = this.form;
@@ -531,7 +602,7 @@ export class RecordDialog {
     o['start-date'] = '';
     o['stop-date'] = '';
     if (f.range === 'current') {
-      const fraction = this.host.status()?.fraction ?? 0;
+      const fraction = this.logFraction();
       if (fraction > 0 && fraction < 1) o['start-position'] = String(Math.round(fraction * 1e6) / 1e6);
     } else if (f.range === 'dates') {
       o['start-date'] = f.startDate.trim();
@@ -589,7 +660,8 @@ export class RecordDialog {
               if (!input.checked) return;
               set(it.value);
               changed(key);
-              if (name === 'size' || name === 'range' || name === 'ends') this.syncVisibility();
+              if (name === 'length') this.lengthChosen();
+              if (name === 'size' || name === 'length' || name === 'range' || name === 'ends') this.syncVisibility();
             });
             this.refs[`${name}:${it.value}`] = input;
             return h('label.rec-choice', {}, input, h('span', {}, it.label), it.note ? h('small', {}, it.note) : null);
@@ -601,6 +673,8 @@ export class RecordDialog {
       const input = h('input.rec-input', { id, type: 'text', value: String(f[key] ?? ''), autocomplete: 'off', spellcheck: 'false', ...attrs });
       input.addEventListener('input', () => {
         (f as unknown as Record<string, string>)[key] = input.value;
+        // A speed typed is a speed of one's own; the other two also go with a length.
+        if (key === 'spd' || ((key === 'timeScale' || key === 'autoSkip') && f.length === 'screen')) this.setLength('speed');
         changed(optKey);
       });
       this.refs[key] = input;
@@ -646,25 +720,40 @@ export class RecordDialog {
       'record-quality',
     );
 
-    const fit = h('input.rec-input.rec-short', { id: 'rec-fit', type: 'number', min: 1, step: 1, placeholder: 'seconds', 'aria-label': 'Target video length in seconds' });
-    const fitBtn = h('button.btn.btn-small', { type: 'button', onclick: () => this.fitTo(Number(fit.value)) }, 'Fit');
-    const speedField = h(
-      'fieldset.rec-field',
-      {},
-      h('legend', {}, 'Speed'),
+    const lengthField = radios<Length>(
+      'length',
+      'Length',
+      [
+        { value: 'screen', label: 'Same as on screen' },
+        ...LENGTHS.map((v) => ({ value: v, label: `${v} seconds` })),
+        { value: 'custom', label: 'Custom length' },
+        { value: 'speed', label: 'Custom speed' },
+      ],
+      () => f.length,
+      (v) => (f.length = v),
+      'seconds-per-day',
+    );
+    const seconds = text('seconds', 'Seconds', { inputmode: 'decimal' }, 'seconds-per-day');
+    seconds.classList.add('rec-seconds');
+    lengthField.append(
+      seconds,
+      h('p.rec-error', { 'data-for': 'length' }),
       h(
-        'div.rec-row',
-        {},
-        text('spd', 'Seconds per day', { inputmode: 'decimal' }, 'seconds-per-day'),
-        text('timeScale', 'Time scale', { inputmode: 'decimal' }, 'time-scale'),
-        text('autoSkip', 'Auto-skip after (s)', { inputmode: 'decimal' }, 'auto-skip-seconds'),
+        'details.rec-speed',
+        { open: f.length === 'speed' },
+        h('summary', {}, 'Speed'),
+        h(
+          'div.rec-row',
+          {},
+          text('spd', 'Seconds per day', { inputmode: 'decimal' }, 'seconds-per-day'),
+          text('timeScale', 'Time scale', { inputmode: 'decimal' }, 'time-scale'),
+          text('autoSkip', 'Auto-skip after (s)', { inputmode: 'decimal' }, 'auto-skip-seconds'),
+        ),
       ),
-      h('div.rec-row', {}, h('label.rec-inline', { for: 'rec-fit' }, h('span', {}, 'Fit to'), fit), fitBtn),
-      h('p.rec-note', {}, 'Fit sets seconds per day from the history span; auto-skip can make the video shorter.'),
       h('p.rec-error', { 'data-for': 'seconds-per-day time-scale auto-skip-seconds' }),
     );
 
-    const fraction = this.host.status()?.fraction ?? 0;
+    const fraction = this.logFraction();
     const rangeField = radios(
       'range',
       'Range',
@@ -759,7 +848,7 @@ export class RecordDialog {
 
     this.body.replaceChildren(...kids(
       h('div.rec-top', {}, previewBox, summary),
-      h('div.rec-grid', {}, sizeField, h('div.rec-col', {}, fpsField, qualityField), speedField, rangeField, endsField, showField),
+      h('div.rec-grid', {}, lengthField, sizeField, h('div.rec-col', {}, fpsField, qualityField), rangeField, endsField, showField),
       details,
       presets,
       this.recipeNote ? h('p.rec-note', {}, this.recipeNote) : null,
@@ -782,11 +871,37 @@ export class RecordDialog {
     return w && hh ? `${w - (w % 2)}x${hh - (hh % 2)}` : 'the window';
   }
 
+  /** A length chosen in the list. */
+  private lengthChosen(): void {
+    const f = this.form;
+    if (f.length === 'screen') {
+      Object.assign(f, this.liveSpeed());
+      this.showSpeed();
+    }
+    this.openSpeed();
+  }
+
+  /** Chooses `length` in the list for the viewer. */
+  private setLength(length: Length): void {
+    this.form.length = length;
+    const radio = this.refs[`length:${length}`] as HTMLInputElement | undefined;
+    if (radio) radio.checked = true;
+    this.syncVisibility();
+  }
+
+  /** A speed of one's own is set in the speed fields. */
+  private openSpeed(): void {
+    const details = this.body.querySelector<HTMLDetailsElement>('.rec-speed');
+    if (details && this.form.length === 'speed') details.open = true;
+  }
+
   private syncVisibility(): void {
     const f = this.form;
     const q = (sel: string) => this.body.querySelector<HTMLElement>(sel);
     const custom = q('.rec-custom');
     if (custom) custom.hidden = f.size !== 'custom';
+    const seconds = q('.rec-seconds');
+    if (seconds) seconds.hidden = f.length !== 'custom';
     const dates = q('.rec-dates');
     if (dates) dates.hidden = f.range !== 'dates';
     const note = q('.rec-current-note');
@@ -943,6 +1058,12 @@ export class RecordDialog {
       if (['title', 'start-date', 'stop-date', 'start-position', 'record-name'].includes(k)) continue;
       out[k] = v;
     }
+    // A speed found for this history is none for another: what it was found for is kept instead.
+    const { length, seconds, spd } = this.form;
+    if (length !== 'speed') {
+      delete out['seconds-per-day'];
+      out[LENGTH_KEY] = length === 'custom' ? seconds.trim() : length;
+    } else if (spd === this.secondsPerDay('auto')) out['seconds-per-day'] = 'auto';
     return out;
   }
 
@@ -980,9 +1101,26 @@ export class RecordDialog {
     take('record-layout', (v) => (f.layout = v));
     take('record-ui-scale', (v) => (f.extra['record-ui-scale'] = v));
     take('record-format', (v) => (f.extra['record-format'] = v));
-    take('seconds-per-day', (v) => (f.spd = v));
     take('time-scale', (v) => (f.timeScale = v));
     take('auto-skip-seconds', (v) => (f.autoSkip = v));
+    take('seconds-per-day', (v) => {
+      f.spd = this.secondsPerDay(v);
+      f.length = 'speed';
+      this.speedSet();
+    });
+    if (!supplied) {
+      take(LENGTH_KEY, (v) => {
+        if (v === 'screen') {
+          f.spd = this.liveSpeed().spd;
+          f.length = 'screen';
+          this.speedSet();
+        } else if ((LENGTHS as readonly string[]).includes(v)) f.length = v as Length;
+        else {
+          f.length = 'custom';
+          f.seconds = v;
+        }
+      });
+    }
     take('hide', (v) => (f.hidden = new Set(v.split(',').filter((s) => s !== '' && !NOT_OFFERED.has(s)))));
     take('title', (v) => {
       f.title = v;
@@ -1031,9 +1169,8 @@ export class RecordDialog {
    */
   private applyCurrentView(): void {
     const f = this.form;
-    f.spd = this.live_('seconds-per-day') || '10';
-    f.timeScale = this.live_('time-scale') || '1';
-    f.autoSkip = this.live_('auto-skip-seconds') || '3';
+    Object.assign(f, this.liveSpeed());
+    this.speedSet();
     f.key = this.live_('key') === 'true';
     f.hidden = new Set(this.live_('hide').split(',').filter((s) => s !== '' && !NOT_OFFERED.has(s)));
     this.clearStyleExtras();
@@ -1051,9 +1188,10 @@ export class RecordDialog {
   private applyStyle(preset: StylePreset | null): void {
     const f = this.form;
     const value = (name: string) => styleValue(preset, name);
-    f.spd = value('seconds-per-day');
+    f.spd = this.secondsPerDay(value('seconds-per-day'));
     f.timeScale = value('time-scale');
     f.autoSkip = value('auto-skip-seconds');
+    this.speedSet();
     f.key = value('key') === 'true';
     const style = new Set<string>(STYLE_HIDE_ELEMENTS);
     f.hidden = new Set([
@@ -1108,18 +1246,6 @@ export class RecordDialog {
     this.applyValues(values, true);
   }
 
-  private fitTo(seconds: number): void {
-    const span = this.plan?.estimate.span_days ?? 0;
-    if (!(seconds > 0) || !(span > 0)) return;
-    const timeScale = Number(this.form.timeScale) || 1;
-    const spd = Math.max(0.001, (seconds * timeScale) / span);
-    this.form.spd = String(Number(spd.toPrecision(3)));
-    const input = this.refs['spd'] as HTMLInputElement | undefined;
-    if (input) input.value = this.form.spd;
-    this.supplied.delete('seconds-per-day');
-    this.schedulePlan(0);
-  }
-
   /** RPA-4: explicitly widen the recording copy, never the live view or an export. */
   private useEntireHistory(): void {
     this.form.range = 'all';
@@ -1150,12 +1276,19 @@ export class RecordDialog {
 
   private updatePlan(): void {
     if (!this.factory || this.screen !== 'config') return;
+    let fitError: unknown = null;
+    try {
+      this.fitLength();
+    } catch (e) {
+      fitError = e;
+    }
     const json = this.optionsJson();
-    if (json === this.planJson && this.plan) return;
+    if (json === this.planJson && this.plan && !fitError) return;
     this.planJson = json;
     this.dryRunToken++;
     if (this.exact && this.exact.json !== json) this.exact = null;
     try {
+      if (fitError) throw fitError;
       this.plan = parsePlan(this.factory.plan(this.engine(), json));
       this.planError = null;
     } catch (e) {
@@ -1230,9 +1363,11 @@ export class RecordDialog {
     } else {
       const e = p.estimate;
       const size = formatBytes(e.size_upper_bytes);
+      const about = clock(Math.round(e.about_s));
+      const longest = clock(Math.round(e.upper_s));
       est.textContent = e.exact && e.frames !== null
         ? `Exactly ${clock(e.frames / p.fps)} (${formatCount(e.frames)} frames) · file up to ${size}`
-        : `About ${clock(e.about_s)}, up to ${clock(e.upper_s)} · file up to ${size}`;
+        : `About ${about}${longest === about ? '' : `, up to ${longest}`} · file up to ${size}`;
       const c = this.choice;
       const probed = this.choiceDone && this.choiceKey === JSON.stringify(p.ladder);
       if (c && probed) {
@@ -1245,9 +1380,21 @@ export class RecordDialog {
       } else {
         enc.textContent = 'Encoder: checking…';
       }
+      let target: number | null = null;
+      try {
+        target = this.targetSeconds();
+      } catch {
+        // The plan has the error.
+      }
+      const suited = target !== null || this.form.spd === this.secondsPerDay('auto');
       for (const w of p.warnings) {
+        // A speed found for this history is no mistake, however fast.
+        if (suited && (w === 'speed_very_fast' || w === 'speed_very_slow')) continue;
         const text = w === 'long_render' ? `The video can be up to ${Math.ceil(e.upper_s / 60)} minutes long; rendering it can take about as long.` : WARNINGS[w];
         if (text) warn.append(h('li', {}, text));
+      }
+      if (target !== null && this.form.ends !== 'loop' && !e.clipped && Math.abs((e.duration_s ?? e.about_s) / target - 1) > 0.15) {
+        warn.append(h('li', {}, `This history cannot fill ${clock(target)}: the closest is about ${clock(Math.round(e.duration_s ?? e.about_s))}.`));
       }
       if (!this.canPickFile()) {
         const minutes = Math.floor((BLOB_CAP * 8) / (p.bitrate_bps * 2.5) / 60);

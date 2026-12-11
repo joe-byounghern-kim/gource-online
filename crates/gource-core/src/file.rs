@@ -20,7 +20,7 @@ use crate::hash::colour_hash;
 use crate::pawn::Pawn;
 use crate::pull_request::PrKey;
 use crate::settings::Settings;
-use crate::vectors::glm_clamp;
+use crate::vectors::{cpp_max, glm_clamp};
 
 pub(crate) type FileId = Id<RFile>;
 
@@ -51,6 +51,8 @@ pub(crate) struct RFile {
     pub(crate) pr_key: Option<PrKey>,
     pub(crate) pr_generation: u64,
     pub(crate) pr_pinned: bool,
+    /// A seek is under way and wants this file.
+    pub(crate) keep: bool,
 
     pub(crate) fade_start: f32,
     pub(crate) last_action: f32,
@@ -101,6 +103,7 @@ impl RFile {
             pr_key: None,
             pr_generation: 0,
             pr_pinned: false,
+            keep: false,
             fade_start: -1.0,
             last_action: 0.0,
             radius,
@@ -149,6 +152,20 @@ impl RFile {
 
     pub(crate) fn is_hidden(&self) -> bool {
         self.pawn.hidden
+    }
+
+    /// Be on screen for a while already, last touched `idle` seconds ago: no
+    /// fading in or out, no label.
+    pub(crate) fn settle(&mut self, idle: f32) {
+        self.fade_start = -1.0;
+        self.removing = false;
+        self.forced_removal = false;
+        self.expired = false;
+        self.removed_timestamp = 0;
+        self.pawn.elapsed = cpp_max(self.pawn.elapsed, self.pawn.fadetime);
+        self.pawn.name_interval = -1.0;
+        // past the second in which a touch shows
+        self.last_action = self.pawn.elapsed - idle.max(1.0);
     }
 
     /// `colourize()`: extension colour under hash seed `seed`, white without

@@ -64,6 +64,11 @@ pub(crate) struct TourEntry {
 /// [`DirTree::move_dir`]).
 const MAX_ELASTIC_GAIN: f32 = 0.15;
 
+/// Seconds after which nothing shows that a directory is new or changed.
+const LONG_AGO: f32 = 60.0;
+/// Seconds a directory is brighter after a change.
+const GLOW_SECONDS: f32 = 3.0;
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct DirNode {
     /// Absolute path, always ending in `/`.
@@ -235,7 +240,10 @@ pub(crate) fn common_path_prefix<'a>(abspath: &str, s: &'a str) -> &'a str {
 
 /// `calcColour()` brightness: 1 right after a change, down to 0.6 over 3 s.
 fn colour_brightness(since_last_node_change: f32) -> f32 {
-    cpp_max(0.6, 1.0 - cpp_min(1.0, since_last_node_change / 3.0))
+    cpp_max(
+        0.6,
+        1.0 - cpp_min(1.0, since_last_node_change / GLOW_SECONDS),
+    )
 }
 
 /// `calcFileDest(max_files, file_no)`: unit direction of slot `file_no` on
@@ -330,14 +338,89 @@ impl DirTree {
 
     /// `fileUpdated(userInitiated)`.
     pub(crate) fn file_updated(&mut self, d: DirId, user_initiated: bool) {
+        if self.bulk {
+            return;
+        }
         self.calc_radius(d);
         self.dirs[d].since_last_file_change = 0.0;
         self.node_updated(d, user_initiated);
     }
 
+    /// Until [`DirTree::end_bulk`], adding and removing files leaves the
+    /// directories' sizes and the files' places as they are: each change
+    /// otherwise places every file of its directory again.
+    pub(crate) fn begin_bulk(&mut self) {
+        self.bulk = true;
+    }
+
+    /// Size every directory and place every file, the `shown` ones at once.
+    /// Returns the number of directories that are new.
+    pub(crate) fn end_bulk(&mut self, shown: &[FileId]) -> usize {
+        self.bulk = false;
+        let mut new = 0;
+        self.refresh_dir(self.root, &mut new);
+        for &f in shown {
+            if let Some(file) = self.files.get_mut(f) {
+                file.pawn.pos = file.dest * file.distance;
+            }
+        }
+        new
+    }
+
+    fn refresh_dir(&mut self, d: DirId, new: &mut usize) {
+        for i in 0..self.dirs[d].children.len() {
+            self.refresh_dir(self.dirs[d].children[i], new);
+        }
+        self.calc_radius(d);
+        self.update_file_positions(d);
+        let node = &mut self.dirs[d];
+        if node.visible && node.no_dirs() && node.no_files() {
+            node.visible = false;
+        }
+        if node.parent.is_some() && !node.position_initialized {
+            *new += 1;
+            // no name and no glow, as of a directory that just changed
+            node.since_node_visible = LONG_AGO;
+            node.since_last_file_change = LONG_AGO;
+            node.since_last_node_change = LONG_AGO;
+        }
+        // the glow of changes made elsewhere in the run ends; names fade
+        node.since_last_node_change = cpp_max(node.since_last_node_change, GLOW_SECONDS);
+        self.calc_colour(d);
+    }
+
+    /// One layout tick: the directories make room for each other. Files keep
+    /// their age and their place in the directory.
+    pub(crate) fn settle(&mut self, dt: f32, settings: &Settings) {
+        self.push_dirs();
+        self.settle_dir(self.root, dt, settings.elasticity);
+    }
+
+    fn settle_dir(&mut self, d: DirId, dt: f32, elasticity: f32) {
+        self.place_dir(d, dt, elasticity);
+        for i in 0..self.dirs[d].children.len() {
+            self.settle_dir(self.dirs[d].children[i], dt, elasticity);
+        }
+    }
+
+    /// The movement part of [`DirTree::dir_logic`].
+    fn place_dir(&mut self, d: DirId, dt: f32, elasticity: f32) {
+        self.move_dir(d, dt, elasticity);
+        self.update_spline_point(d, dt);
+
+        if let Some(parent) = self.dirs[d].parent {
+            let parent_pos = self.dirs[parent].pos;
+            let node = &mut self.dirs[d];
+            node.node_normal = normalise2(node.pos - parent_pos);
+        }
+    }
+
     /// `nodeUpdated(userInitiated)`; the parent chain is updated with
     /// `userInitiated = true`.
     pub(crate) fn node_updated(&mut self, d: DirId, user_initiated: bool) {
+        if self.bulk {
+            return;
+        }
         let mut d = d;
         let mut user_initiated = user_initiated;
         loop {
@@ -1176,14 +1259,7 @@ impl DirTree {
     /// `logic(dt)`: move, spline point, node normal, files, children, colour
     /// and tickers, in that order.
     pub(crate) fn dir_logic(&mut self, d: DirId, dt: f32, settings: &Settings) {
-        self.move_dir(d, dt, settings.elasticity);
-        self.update_spline_point(d, dt);
-
-        if let Some(parent) = self.dirs[d].parent {
-            let parent_pos = self.dirs[parent].pos;
-            let node = &mut self.dirs[d];
-            node.node_normal = normalise2(node.pos - parent_pos);
-        }
+        self.place_dir(d, dt, settings.elasticity);
 
         // calcColour() runs after the children in the C++; its sums are
         // taken here instead, right after each file's logic. Nothing the

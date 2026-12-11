@@ -15,6 +15,7 @@ interface RecordWasm {
   RecordPlanner: { create(app: GourceApp, options_json: string): PlannerLike };
   Mp4Muxer: new (config_json: string, avcc: Uint8Array, recipe?: Uint8Array) => MuxerLike;
   record_plan(app: GourceApp, options_json: string): string;
+  record_seconds_per_day(app: GourceApp, options_json: string, seconds: number): number | undefined;
   parse_record_options(pairs_json: string): string;
 }
 
@@ -30,6 +31,7 @@ export function loadRecordFactory(mock: boolean): Promise<RecordFactory> {
       createPlanner: (app, json) => mod.RecordPlanner.create(app, json),
       createMuxer: (config, avcc, recipe) => new mod.Mp4Muxer(config, avcc, recipe),
       plan: (app, json) => mod.record_plan(app, json),
+      secondsPerDay: (app, json, seconds) => mod.record_seconds_per_day(app, json, seconds),
       parseOptions: (json) => mod.parse_record_options(json),
       createEncoder: webCodecsEncoder,
       isConfigSupported: async (config) => {

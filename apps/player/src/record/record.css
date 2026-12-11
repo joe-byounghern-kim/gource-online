@@ -266,11 +266,15 @@
 .rec-input:disabled {
   opacity: 0.5;
 }
-.rec-short {
-  width: 6em;
-}
-.rec-custom {
+.rec-custom,
+.rec-seconds,
+.rec-speed {
   margin-top: 8px;
+}
+.rec-speed > summary {
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--text-2);
 }
 
 .rec-note {

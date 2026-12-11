@@ -418,14 +418,14 @@ test.describe('avatar data by link', () => {
     const before = reads('logs:/avatars/ok.json').length;
     await page.goto(`${o.player}/?mock=1${fragment({ src: `${o.logs}/by-link-b.log`, avatars: `${o.logs}/avatars/ok.json` })}`);
     await expectState(page, 'playing');
-    await page.locator('select.speed').selectOption('1');
-    await expect.poll(() => linkOf(page).get('o.seconds-per-day')).toBe('1');
+    await page.locator('select.speed').selectOption('fast');
+    await expect.poll(() => linkOf(page).get('o.time-scale')).toBe('2');
     expect(linkOf(page).get('avatars')).toBe(`${o.logs}/avatars/ok.json`);
     expect(linkOf(page).get('src')).toBe(`${o.logs}/by-link-b.log`);
     await page.reload();
     await expectState(page, 'playing');
     expect(await avatarCalls(page)).toContain(ALICE);
-    expect(await mockCalls(page)).toContain('set_option(seconds-per-day,1)');
+    expect(await mockCalls(page)).toContain('set_option(time-scale,2)');
     expect(reads('logs:/avatars/ok.json').length - before).toBe(2);
   });
 
@@ -436,8 +436,8 @@ test.describe('avatar data by link', () => {
       await expect(page.locator('.player-banner')).toBeHidden();
       expect(await avatarCalls(page), avatars).toEqual([]);
       // Its link leaves the refused URL out.
-      await page.locator('select.speed').selectOption('1');
-      await expect.poll(() => linkOf(page).get('o.seconds-per-day')).toBe('1');
+      await page.locator('select.speed').selectOption('fast');
+      await expect.poll(() => linkOf(page).get('o.time-scale')).toBe('2');
       expect(linkOf(page).has('avatars')).toBe(false);
       await page.goto('about:blank');
     }

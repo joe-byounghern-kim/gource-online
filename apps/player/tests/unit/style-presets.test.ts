@@ -88,7 +88,7 @@ test('a style sets only look, playback and label options: never filters, the tit
     expect(OPTIONS_BY_NAME.has(name), name).toBe(true);
     expect(STYLE_OPTIONS, name).not.toContain(name);
   }
-  expect(STYLE_OPTIONS).toEqual(expect.arrayContaining(['background-colour', 'bloom-intensity', 'seconds-per-day', 'camera-mode', 'hide', 'key', 'font-scale', 'user-scale']));
+  expect(STYLE_OPTIONS).toEqual(expect.arrayContaining(['background-colour', 'bloom-intensity', 'seconds-per-day', 'time-scale', 'camera-mode', 'hide', 'key', 'font-scale', 'user-scale']));
   // Of `hide`, a style sets exactly the elements the styles show or hide, in Gource's order: never the mouse (a viewer
   // would not expect the pointer gone), bloom (the flashing note's advice), pull requests, AI decorations or custom
   // avatars (viewer#182), nor an element added later.
@@ -116,7 +116,7 @@ test('the values show Default, a style, or Custom once anything a style sets dif
   for (const p of STYLE_PRESETS) expect(styleState(new Map(Object.entries(p.options))), p.id).toBe(p.id);
   // As the engine reads them back: numbers by value, `hide` in any order.
   const calm = new Map([
-    ['seconds-per-day', '20.0'],
+    ['time-scale', '0.50'],
     ['bloom-intensity', '0.30'],
     ['disable-auto-rotate', 'true'],
     ['max-user-speed', '250'],
@@ -126,6 +126,10 @@ test('the values show Default, a style, or Custom once anything a style sets dif
   expect(styleState(new Map([...calm, ['bloom-intensity', '0.35']]))).toBe('custom');
   expect(styleState(new Map([...calm, ['hide', 'filenames']]))).toBe('custom');
   expect(styleState(new Map([['user-scale', '2']]))).toBe('custom');
+  // The speed is no part of the look: played faster, or at the speed Calm once had, it is Calm still.
+  expect(styleState(new Map([...calm, ['time-scale', '2']]))).toBe('calm');
+  expect(styleState(new Map([...calm, ['time-scale', '1'], ['seconds-per-day', '20']]))).toBe('calm');
+  expect(styleState(new Map([['time-scale', '2'], ['seconds-per-day', '3']]))).toBe('default');
   // What a style leaves alone changes nothing.
   const alone = new Map([['title', 'x'], ['file-filter', 'a'], ['ai-style', 'hat'], ['hide', 'pull-requests,decorations,avatars'], ['hash-seed', '7'], ['loop', 'true'], ['pull-request-mode', 'full']]);
   expect(styleState(alone)).toBe('default');
@@ -179,12 +183,16 @@ test('options set a style when they set a style option, or hide a style element'
 test('start options: the link\'s style under its options, else the remembered one when they set no style', () => {
   // A link's ?preset=, under the link's own options.
   expect(styleStartOptions({ 'bloom-intensity': '1' }, 'calm', null)).toEqual({
-    'seconds-per-day': '20',
+    'time-scale': '0.5',
     'bloom-intensity': '1',
     'disable-auto-rotate': 'true',
     'max-user-speed': '250',
     hide: 'filenames,progress',
   });
+  // A link's speed is all of its speed, not half of it in Calm.
+  expect(styleStartOptions({ 'seconds-per-day': '3' }, 'calm', null)).toMatchObject({ 'seconds-per-day': '3', 'bloom-intensity': '0.3' });
+  expect(styleStartOptions({ 'seconds-per-day': '3' }, 'calm', null)).not.toHaveProperty('time-scale');
+  expect(styleStartOptions({ 'time-scale': '2' }, 'calm', null)['time-scale']).toBe('2');
   expect(styleStartOptions({ hide: 'date' }, 'calm', 'clear').hide).toBe('date');
   // Default names no values, and the remembered style stays out.
   expect(styleStartOptions({ title: 'x' }, 'default', 'calm')).toEqual({ title: 'x' });

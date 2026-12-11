@@ -34,6 +34,14 @@ pub const FIRST_FRAME_DT: f32 = 1.0 / 60.0;
 /// statistics sane too.
 pub const MAX_FRAME_GAP: f64 = 0.25;
 
+/// The most simulation ticks one animation frame runs to keep real time, and
+/// the time after which it starts no more: a display slower than 60 fps then
+/// still plays at the speed asked for, unless the simulation is what is slow.
+const MAX_TICKS_PER_FRAME: u32 = 4;
+const CATCH_UP_MS: f64 = 8.0;
+/// The time after which a frame starts no more layout ticks after a seek.
+const SETTLE_MS: f64 = 10.0;
+
 /// Weight of a new sample in the frame-time moving averages.
 const EMA_ALPHA: f64 = 0.1;
 
@@ -144,6 +152,11 @@ pub struct Engine<B: Backend, C: Clock> {
     /// Seconds per simulation tick in deterministic mode; 0 = real time.
     fixed_dt: f32,
     ticks: u64,
+    /// Real time not simulated yet, under one tick.
+    behind: f32,
+    /// The `days_per_second` that `seconds-per-day=auto` set. It is in force
+    /// while the settings still have it: a key or `realtime` ends it.
+    auto_speed: Option<f32>,
 
     dpr: f64,
     device: [u32; 2],
@@ -175,6 +188,8 @@ impl<B: Backend, C: Clock> Engine<B, C> {
             last_frame_ms: None,
             fixed_dt: 0.0,
             ticks: 0,
+            behind: 0.0,
+            auto_speed: None,
             dpr: 1.0,
             device: [0, 0],
             wheel: WheelAccumulator::default(),
@@ -290,6 +305,9 @@ impl<B: Backend, C: Clock> Engine<B, C> {
         };
         self.log.set_total_bytes(total.max(self.log.total_bytes()));
         self.log.set_complete(true);
+        if self.speed_is_auto() {
+            self.choose_speed();
+        }
     }
 
     // --- loop ---
@@ -318,10 +336,11 @@ impl<B: Backend, C: Clock> Engine<B, C> {
         let dt = self.real_dt(now_ms);
         let t0 = self.clock.now_ms();
         let build_dt = if self.fixed_dt > 0.0 {
+            self.settle(None);
             0.0
         } else {
-            self.sim.update(&self.log, dt);
-            self.ticks += 1;
+            self.advance(dt, t0);
+            self.settle(Some(t0));
             dt
         };
         self.sim.extract_view(&self.log, &mut self.view);
@@ -329,6 +348,38 @@ impl<B: Backend, C: Clock> Engine<B, C> {
         self.build(build_dt);
         let t2 = self.clock.now_ms();
         self.draw(t0, t1, t2)
+    }
+
+    /// Simulate `dt` real seconds. Gource drops what a frame takes over
+    /// 1/60 s, so a slow display plays slowly; here a frame may run several
+    /// ticks instead. After a gap (a background tab) it runs one, as Gource.
+    fn advance(&mut self, dt: f32, started_ms: f64) {
+        let due = dt + self.behind;
+        self.behind = 0.0;
+        if due <= FIRST_FRAME_DT || f64::from(dt) >= MAX_FRAME_GAP {
+            self.sim.update(&self.log, dt);
+            self.ticks += 1;
+            return;
+        }
+        let ticks = ((due / FIRST_FRAME_DT) as u32).min(MAX_TICKS_PER_FRAME);
+        for i in 0..ticks {
+            if i > 0 && self.clock.now_ms() - started_ms >= CATCH_UP_MS {
+                return;
+            }
+            self.sim.update(&self.log, FIRST_FRAME_DT);
+            self.ticks += 1;
+        }
+        self.behind = (due - ticks as f32 * FIRST_FRAME_DT).clamp(0.0, FIRST_FRAME_DT);
+    }
+
+    /// Lay out what a seek brought: as much as a frame that `started_ms` has
+    /// time for, or all of it.
+    fn settle(&mut self, started_ms: Option<f64>) {
+        while self.sim.settle() {
+            if started_ms.is_some_and(|t| self.clock.now_ms() - t >= SETTLE_MS) {
+                break;
+            }
+        }
     }
 
     /// Advance exactly `ticks` simulation ticks of the fixed dt (1/60 s when
@@ -343,6 +394,7 @@ impl<B: Backend, C: Clock> Engine<B, C> {
             FIRST_FRAME_DT
         };
         let t0 = self.clock.now_ms();
+        self.settle(None);
         for i in 0..ticks {
             self.sim.update(&self.log, dt);
             self.ticks += 1;
@@ -497,8 +549,43 @@ impl<B: Backend, C: Clock> Engine<B, C> {
 
     // --- settings and playback ---
 
+    /// A Gource option. `seconds-per-day` also takes `auto`: the speed that
+    /// suits the loaded history, chosen again when the log is complete, its
+    /// filters or auto-skip change; Gource's own until there is a history.
     pub fn set_option(&mut self, name: &str, value: &str) -> Result<OptionEffect, OptionError> {
-        self.sim.set_option(name, value)
+        let speed = name == "seconds-per-day";
+        if speed && value.trim() == "auto" {
+            let effect = self.sim.set_option(name, "")?;
+            self.choose_speed();
+            return Ok(effect);
+        }
+        let auto = self.speed_is_auto();
+        let effect = self.sim.set_option(name, value)?;
+        if speed {
+            self.auto_speed = None;
+        } else if auto && matches!(name, "auto-skip-seconds" | "disable-auto-skip") {
+            self.choose_speed();
+        }
+        Ok(effect)
+    }
+
+    fn speed_is_auto(&self) -> bool {
+        self.auto_speed == Some(self.sim.settings().days_per_second)
+    }
+
+    fn choose_speed(&mut self) {
+        if let Some(seconds) = self.sim.suited_seconds_per_day(&self.log)
+            && let Err(e) = self.sim.set_option("seconds-per-day", &seconds.to_string())
+        {
+            debug_assert!(false, "{seconds}: {e:?}");
+        }
+        self.auto_speed = Some(self.sim.settings().days_per_second);
+    }
+
+    /// The seconds per day that suit the loaded history, whether or not they
+    /// are in force; `None` when there is no history to play.
+    pub fn suited_seconds_per_day(&mut self) -> Option<f64> {
+        self.sim.suited_seconds_per_day(&self.log)
     }
 
     /// Viewer state, not an option: see `Simulation::set_camera_focus`.
@@ -511,16 +598,23 @@ impl<B: Backend, C: Clock> Engine<B, C> {
     }
 
     pub fn get_option(&self, name: &str) -> Option<String> {
+        if name == "seconds-per-day" && self.speed_is_auto() {
+            return Some("auto".into());
+        }
         self.sim.option_value(name)
     }
 
     pub fn restart(&mut self) {
         self.sim.restart(&self.log);
+        if self.speed_is_auto() {
+            self.choose_speed();
+        }
     }
 
     pub fn seek(&mut self, fraction: f64) {
         if fraction.is_finite() {
-            self.sim.seek(&self.log, fraction.clamp(0.0, 1.0) as f32);
+            self.sim.seek(&self.log, fraction);
+            self.behind = 0.0;
         }
     }
 
@@ -528,13 +622,11 @@ impl<B: Backend, C: Clock> Engine<B, C> {
         self.sim.set_paused(paused);
     }
 
-    pub fn date_at(&self, fraction: f64) -> String {
+    pub fn date_at(&mut self, fraction: f64) -> String {
         if !fraction.is_finite() {
             return String::new();
         }
-        self.sim
-            .date_at(&self.log, fraction as f32)
-            .unwrap_or_default()
+        self.sim.date_at(&self.log, fraction).unwrap_or_default()
     }
 
     /// `ai_stats()` JSON (see [`crate::ai::ai_stats_json`]).
@@ -596,6 +688,9 @@ impl<B: Backend, C: Clock> Engine<B, C> {
             date: s.display_date,
             time: s.current_time,
             fraction: s.fraction,
+            log_fraction: s.log_fraction,
+            position: s.position,
+            length: s.length,
             seekable: s.seekable,
             paused: s.paused,
             finished: s.finished,
@@ -646,6 +741,7 @@ impl<B: Backend, C: Clock> Engine<B, C> {
         self.ticks = 0;
         self.timings = Timings::default();
         self.last_frame_ms = None;
+        self.behind = 0.0;
     }
 
     /// Output size of a recording: the drawable is exactly `width x height`
@@ -920,6 +1016,99 @@ mod tests {
     }
 
     #[test]
+    fn a_slow_display_plays_in_real_time() {
+        let played = |interval: f64, frames: u32| {
+            let mut e = engine();
+            e.resize(320.0, 240.0, 1.0).unwrap();
+            e.frame(0.0).unwrap();
+            for i in 1..=frames {
+                e.frame(f64::from(i) * interval).unwrap();
+            }
+            e.status().ticks - 1
+        };
+        // one second: 60 ticks at 60, 30 and 20 frames a second, uneven ones included
+        assert_eq!(played(1000.0 / 60.0, 60), 60);
+        assert!(played(1000.0 / 30.0, 30).abs_diff(60) <= 1);
+        assert!(played(1000.0 / 20.0, 20).abs_diff(60) <= 1);
+        assert!(played(1000.0 / 45.0, 45).abs_diff(60) <= 1);
+        // a faster display ticks once a frame, with its own dt
+        assert_eq!(played(1000.0 / 144.0, 144), 144);
+        // no more than four ticks a frame, and one after a gap
+        assert_eq!(played(100.0, 10), 40);
+        assert_eq!(played(5000.0, 3), 3);
+    }
+
+    #[test]
+    fn a_slow_simulation_does_not_catch_up() {
+        let mut e = engine();
+        e.resize(320.0, 240.0, 1.0).unwrap();
+        e.frame(0.0).unwrap();
+        // as if the first tick took 8 ms: the clock has moved on since the frame started
+        let started = e.clock.now_ms() - CATCH_UP_MS;
+        e.advance(0.066, started);
+        assert_eq!(e.status().ticks, 2);
+        assert_eq!(e.behind, 0.0, "what was dropped is not owed");
+    }
+
+    #[test]
+    fn auto_speed_suits_the_history_until_one_is_set() {
+        let spaced = |days: i64| -> String {
+            (0..100)
+                .map(|i| format!("{}|u|A|/f{i}.c\n", 1_600_000_000 + i * days * DAY))
+                .collect()
+        };
+        let load = |e: &mut Engine<FakeBackend, TestClock>, log: &str| {
+            e.begin_log();
+            for b in batches(log, log.len()) {
+                e.append_batch(&b).unwrap();
+            }
+            e.finish_log(log.len() as f64);
+        };
+        type E = Engine<FakeBackend, TestClock>;
+        let speed = |e: &E| e.get_option("seconds-per-day").unwrap();
+        let in_force = |e: &E| 1.0 / f64::from(e.simulation().settings().days_per_second);
+        let mut e = engine();
+        assert_eq!(speed(&e), "10", "Gource's, unless asked");
+        assert_eq!(e.suited_seconds_per_day(), None);
+        load(&mut e, &spaced(1));
+        assert_eq!(speed(&e), "10");
+        assert_eq!(e.suited_seconds_per_day(), Some(0.404));
+
+        // 100 commits: 40 seconds, whatever they span
+        e.set_option("seconds-per-day", "auto").unwrap();
+        assert_eq!(speed(&e), "auto");
+        assert!((in_force(&e) - 40.0 / 99.0).abs() < 0.005);
+        load(&mut e, &spaced(10));
+        assert!((in_force(&e) - 4.0 / 99.0).abs() < 0.0005);
+        assert_eq!(speed(&e), "auto");
+
+        // the filters choose again, at restart
+        e.set_option("stop-date", "2021-01-01").unwrap();
+        e.restart();
+        assert!(in_force(&e) > 0.1, "{}", in_force(&e));
+        assert_eq!(speed(&e), "auto");
+
+        // a speed of one's own, from the option or a key
+        e.set_option("seconds-per-day", "5").unwrap();
+        e.restart();
+        assert_eq!(speed(&e), "5");
+        e.set_option("seconds-per-day", "auto").unwrap();
+        e.frame(0.0).unwrap();
+        e.key("+", true, true, false);
+        assert_ne!(speed(&e), "auto");
+        e.set_option("seconds-per-day", "auto").unwrap();
+        assert_eq!(speed(&e), "auto");
+        assert!(e.set_option("seconds-per-day", "automatic").is_err());
+        assert_eq!(speed(&e), "auto", "a rejected value changes nothing");
+
+        // Gource's while there is nothing to play
+        e.begin_log();
+        e.set_option("seconds-per-day", "auto").unwrap();
+        assert_eq!(in_force(&e).round(), 10.0);
+        assert_eq!(speed(&e), "auto");
+    }
+
+    #[test]
     fn fixed_dt_steps_exact_ticks() {
         let mut e = engine();
         e.resize(320.0, 240.0, 2.0).unwrap();
@@ -1105,6 +1294,43 @@ mod tests {
         assert_eq!(s.utc_offset_at(1_245_000_720), -240);
         assert_eq!(s.utc_offset_at(utc(2099, 7, 1, 0)), -240);
         assert_eq!(s.utc_offset_at(utc(2099, 12, 1, 0)), -300);
+    }
+
+    #[test]
+    fn a_seek_keeps_the_scene_and_lays_it_out() {
+        let log: String = (0..400)
+            .map(|i| format!("{}|u|A|/d{}/f{i}.c\n", 1_600_000_000 + i * DAY, i % 40))
+            .collect();
+        let mut e = engine();
+        e.resize(320.0, 240.0, 1.0).unwrap();
+        e.begin_log();
+        for b in batches(&log, log.len()) {
+            e.append_batch(&b).unwrap();
+        }
+        e.finish_log(log.len() as f64);
+        e.set_option("seconds-per-day", "auto").unwrap();
+        e.frame(0.0).unwrap();
+        e.set_paused(true);
+        let length = e.status().length;
+        assert!((length - 52.0).abs() < 0.5, "{length}");
+        e.seek(0.75);
+        let s = e.status();
+        assert!(s.paused && s.seekable);
+        assert!((s.position - length * 0.75).abs() < 0.2, "{}", s.position);
+        assert!((s.fraction - 0.75).abs() < 0.005, "{}", s.fraction);
+        assert!(s.files.abs_diff(300) < 3, "{}", s.files);
+        // one frame lays out no more than it has time for; fixed-dt, all of it
+        e.set_fixed_dt(1.0 / 60.0);
+        e.frame(16.0).unwrap();
+        assert!(!e.sim.settle());
+        e.seek(0.25);
+        e.set_fixed_dt(0.0);
+        let mut frames = 0;
+        while e.sim.settle() {
+            e.frame(32.0 + f64::from(frames) * 16.0).unwrap();
+            frames += 1;
+        }
+        assert!(frames > 1, "{frames}");
     }
 
     #[test]

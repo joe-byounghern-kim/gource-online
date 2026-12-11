@@ -246,6 +246,7 @@ gource-viewer:has(> .gource-canvas:focus-visible) + .canvas-keys {
   font-size: 12.5px;
   font-variant-numeric: tabular-nums;
 }
+.status-time,
 .status-date {
   color: var(--text-2);
   font-weight: 550;
@@ -725,6 +726,7 @@ input[type='range'].range-input::-moz-range-progress {
     font-size: 11.5px;
   }
   .status-date {
+    order: -1;
     flex-basis: 100%;
   }
   .panel {

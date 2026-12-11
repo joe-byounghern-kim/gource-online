@@ -142,6 +142,8 @@ pub(crate) struct DirTree {
     pub(crate) tour_valid: bool,
     pub(crate) tour: Vec<TourEntry>,
     pub(crate) scratch_tour: Vec<(DirId, usize)>,
+    /// See [`DirTree::begin_bulk`].
+    pub(crate) bulk: bool,
     scratch_dirs: Vec<DirId>,
 }
 
@@ -165,6 +167,7 @@ impl DirTree {
             tour_valid: false,
             tour: Vec::new(),
             scratch_tour: Vec::new(),
+            bulk: false,
             scratch_dirs: Vec::new(),
         };
         tree.root = tree.new_dir("/");
@@ -444,12 +447,17 @@ impl DirTree {
     /// `Gource::updateDirs`: `root->applyForces(*dirNodeTree)` then
     /// `root->logic(dt)`.
     pub(crate) fn update_dirs(&mut self, dt: f32, settings: &Settings) {
+        self.push_dirs();
+        self.dir_logic(self.root, dt, settings);
+    }
+
+    /// `root->applyForces(*dirNodeTree)`.
+    pub(crate) fn push_dirs(&mut self) {
         let quadtree = std::mem::take(&mut self.dir_quadtree);
         self.number_tree();
         self.apply_forces(self.root, &quadtree);
         self.tour_valid = false;
         self.dir_quadtree = quadtree;
-        self.dir_logic(self.root, dt, settings);
     }
 
     /// `root->rotate(s, c)`.

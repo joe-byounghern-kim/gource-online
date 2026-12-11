@@ -575,6 +575,12 @@ fn keys_change_speed_time_scale_and_gravity() {
     assert_eq!(sim.settings.days_per_second, 1.0);
     sim.handle_input(key('-'));
     assert_eq!(sim.settings.days_per_second, 0.5);
+    // a speed above Gource's 30 days a second stays
+    for (now, after) in [(29.5, 30.0), (30.0, 30.0), (45.0, 45.0)] {
+        sim.settings.days_per_second = now;
+        sim.handle_input(key('+'));
+        assert_eq!(sim.settings.days_per_second, after);
+    }
 
     sim.handle_input(key('.'));
     assert_eq!(sim.settings.time_scale, 2.0);
@@ -908,31 +914,17 @@ fn tab_selects_users_in_tag_order() {
 }
 
 #[test]
-fn seek_resets_and_continues_from_the_fraction() {
-    let mut log = EventLog::new();
-    let u = log.intern("u");
-    for i in 0..100 {
-        let c = change(&mut log, &format!("/f{i}.c"), A);
-        log.push_commit(1000 + i * 100_000, u, [c], i as u64 * 10);
-    }
-    log.set_total_bytes(1000);
-    log.set_complete(true);
-
+fn seek_continues_from_the_fraction() {
+    let mut log = hundred_commit_log(true);
     let mut sim = new_sim();
     for _ in 0..10 {
         sim.update(&log, 1.0 / 60.0);
     }
-    sim.set_paused(true);
     sim.seek(&log, 0.5);
-    assert!(!sim.paused(), "seeking unpauses");
+    assert!(!sim.paused());
     assert_eq!(sim.cursor, 50);
-    assert_eq!(sim.tree.file_count(), 0);
-    sim.update(&log, 1.0 / 60.0);
-    assert_eq!(sim.tree.file_count(), 1);
-    assert!(sim.tree.find_file("/f50.c").is_some());
-    let s = sim.status(&log);
-    assert!((s.fraction - 0.51).abs() < 1e-6, "{}", s.fraction);
-    assert!(s.seekable);
+    assert_eq!(sim.tree.file_count(), 50);
+    assert!(sim.status(&log).seekable);
 
     // an incomplete log cannot be seeked
     log.set_complete(false);
@@ -941,7 +933,7 @@ fn seek_resets_and_continues_from_the_fraction() {
     assert_eq!(sim.cursor, cursor);
     assert!(!sim.status(&log).seekable);
 
-    // date_at peeks at the commit under a slider position
+    // date_at peeks at the date under a slider position
     log.set_complete(true);
     let date = sim.date_at(&log, 0.0).unwrap();
     assert_eq!(date, "Thursday, 01 January, 1970");
@@ -1007,7 +999,7 @@ fn start_position_waits_for_a_streamed_log_to_complete() {
     assert!(!sim.pending_start_position);
     let s = sim.status(&log);
     assert_eq!(s.commits_processed, 51);
-    assert!((s.fraction - 0.51).abs() < 1e-6, "{}", s.fraction);
+    assert!((s.log_fraction - 0.51).abs() < 1e-6, "{s:?}");
     assert!(sim.tree.find_file("/f0.c").is_none());
     assert!(sim.tree.find_file("/f50.c").is_some());
 

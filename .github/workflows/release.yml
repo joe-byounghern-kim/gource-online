@@ -10,6 +10,12 @@
 #
 # Before the first release: npm trusted publishing for this repository and
 # this workflow file, for both packages.
+#
+# A tag pushed by a person starts this workflow by its push. A merged release
+# pull request is tagged by tag-release.yml, whose token cannot start a
+# workflow with a push, so it dispatches this one on the tag with
+# dry_run=false. Either way only a v tag publishes, the tag must name every
+# package's version, and the publish job waits for the release environment.
 name: Release
 
 on:
@@ -65,7 +71,7 @@ jobs:
       - id: v
         run: echo "version=$(node -p "require('./packages/protocol/package.json').version")" >> "$GITHUB_OUTPUT"
       - name: The tag matches every package
-        if: ${{ github.event_name == 'push' }}
+        if: ${{ github.ref_type == 'tag' }}
         run: node scripts/check-versions.mjs --expect "$GITHUB_REF_NAME"
       - run: rustup toolchain install
       - run: cargo install --locked wasm-bindgen-cli --version "$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/version = |"/, ""); print; exit }' Cargo.lock)"
@@ -95,9 +101,10 @@ jobs:
       - run: scripts/build-cli.sh --pack
       - run: pnpm -C packages/protocol pack --pack-destination "$GITHUB_WORKSPACE"
       - name: Required package artifacts exist before upload
+        env: { VERSION: '${{ steps.v.outputs.version }}' }
         run: |
-          test -f "gource-online-protocol-${{ steps.v.outputs.version }}.tgz"
-          test -f "apps/cli/gource-online-${{ steps.v.outputs.version }}.tgz"
+          test -f "gource-online-protocol-$VERSION.tgz"
+          test -f "apps/cli/gource-online-$VERSION.tgz"
       - uses: actions/upload-artifact@v7
         with:
           name: packages
@@ -117,36 +124,49 @@ jobs:
         with: { path: out, merge-multiple: true }
       - uses: actions/setup-node@v7
         with: { node-version: 22 }
-      - run: npm install -g npm@^11.5.1
-      - run: scripts/publish-npm.sh out "${{ needs.player.outputs.version }}" --dry-run
+      - run: npm install -g npm@^11.21.0
+      - env: { VERSION: '${{ needs.player.outputs.version }}' }
+        run: scripts/publish-npm.sh out "$VERSION" --dry-run
 
+  # Only from a v tag: a dispatch with dry_run=false on a branch publishes nothing.
   publish:
-    if: ${{ github.event_name == 'push' || !inputs.dry_run }}
+    if: ${{ github.ref_type == 'tag' && startsWith(github.ref_name, 'v') && (github.event_name == 'push' || !inputs.dry_run) }}
     needs: [gource-rs, player, publish-check]
     runs-on: ubuntu-latest
     environment: release
+    # The job that holds the npm and attestation credentials runs actions pinned by commit only.
+    env:
+      VERSION: ${{ needs.player.outputs.version }}
     permissions:
       contents: write
       id-token: write
       attestations: write
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { path: out, merge-multiple: true }
       - run: cd out && sha256sum player-dist.tar.gz gource-rs-* > SHA256SUMS && cat SHA256SUMS
-      - uses: actions/attest-build-provenance@v4
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
             out/player-dist.tar.gz
             out/gource-rs-*
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with: { node-version: 22, registry-url: 'https://registry.npmjs.org' }
-      - run: npm install -g npm@^11.5.1
+      - run: npm install -g npm@^11.21.0
       - name: npm (provenance; beta dist-tag for pre-releases)
-        run: scripts/publish-npm.sh out "${{ needs.player.outputs.version }}"
+        run: scripts/publish-npm.sh out "$VERSION"
       - name: GitHub Release
         env: { GH_TOKEN: '${{ github.token }}' }
         run: |
-          pre=""; case "${{ needs.player.outputs.version }}" in *-*) pre="--prerelease";; esac
-          gh release create "v${{ needs.player.outputs.version }}" $pre --generate-notes \
+          pre=""; case "$VERSION" in *-*) pre="--prerelease";; esac
+          # A draft first, published once every asset is on it: with immutable releases on, a published release takes
+          # no more assets.
+          gh release create "v$VERSION" $pre --draft --generate-notes \
             out/player-dist.tar.gz out/gource-rs-* out/SHA256SUMS
+          gh release edit "v$VERSION" --draft=false
+      # Last, once everything above is published: latest follows a pre-release while latest is a lower pre-release,
+      # after the registry serves both tarballs with provenance. A failure here leaves a complete release and prints
+      # the two manual commands.
+      - name: npm latest (pre-releases)
+        run: scripts/promote-npm.sh out "$VERSION"

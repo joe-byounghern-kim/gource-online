@@ -97,7 +97,7 @@ test('no-eyewear takes the eyewear slot: the default AI shades give way and noth
 });
 
 test('the engine draws the log within the expected draw calls', async ({ page }) => {
-  await openFixed(page, fragment({ src: `${o.logs}/draw.log` }));
+  await openFixed(page, fragment({ src: `${o.logs}/draw.log`, 'o.seconds-per-day': '10' }));
   const drawn = await page.evaluate(() => {
     window.__gource!.step(120);
     const { files, draw_calls: draws } = window.__gource!.status();
@@ -112,7 +112,7 @@ test('the engine draws the log within the expected draw calls', async ({ page })
 test('the engine replays the log when the displayed-file cap is lowered and raised', async ({ page }) => {
   const log = ['one', 'two', 'three'].map((name, index) => `${1704067200 + index * 3600}|Self|A|/${name}/main.rs\n`).join('');
   await page.route('**/same-capped.log', (route) => route.fulfill({ contentType: 'text/plain', body: log }));
-  await openFixed(page, fragment({ src: '/same-capped.log', 'o.max-files': '2' }));
+  await openFixed(page, fragment({ src: '/same-capped.log', 'o.max-files': '2', 'o.seconds-per-day': '10' }));
   const result = await page.evaluate(() => {
     const engine = window.__gource!;
     engine.step(240);
@@ -146,9 +146,9 @@ test('the engine takes every built-in style, from the panel and in the record di
   await choose('Clear');
   expect([await option('font-scale'), await option('key'), await option('dir-name-depth'), await option('hide')]).toEqual(['1.2', 'true', '2', 'bloom,avatars']);
   await choose('Calm');
-  expect([await option('seconds-per-day'), await option('max-user-speed'), await option('disable-auto-rotate')]).toEqual(['20', '250', 'true']);
+  expect([await option('seconds-per-day'), await option('time-scale'), await option('max-user-speed'), await option('disable-auto-rotate')]).toEqual(['auto', '0.5', '250', 'true']);
   await choose('Default');
-  expect([await option('bloom-intensity'), await option('seconds-per-day'), await option('hide')]).toEqual(['0.75', '10', 'bloom,avatars']);
+  expect([await option('bloom-intensity'), await option('seconds-per-day'), await option('time-scale'), await option('hide')]).toEqual(['0.75', 'auto', '1', 'bloom,avatars']);
   // The automatic font scale again: 1 for an 800 px tall page.
   expect(await option('font-scale')).toBe('1');
 

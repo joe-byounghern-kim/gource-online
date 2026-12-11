@@ -85,6 +85,28 @@ Both the start screen and the settings panel link the licence, the source of the
 The screens report recordings and take a run-ending hook through `src/host.ts`. The player plugs in
 its events for the page that opened or embeds it (`src/events.ts`) and no run-ending hook.
 
+### Speed
+
+The bar offers Slow, Normal and Fast (`SPEEDS` in `src/screens/viewer.ts`). Normal plays the whole history in 20 s to
+2 min, by its number of commits: the engine's `seconds-per-day=auto` (`crates/gource-core/src/pace.rs`), the player's
+default where Gource's is 10. Slow and Fast are Gource's time scale at 0.5 and 2 on top, so people and beams keep up
+with the dates. Any other speed (a link's `o.seconds-per-day` or `o.time-scale`, the settings panel's, the `+ - , .`
+keys') shows as a fourth choice, such as `10 s/day`. The record dialog asks for the length of the video instead: the same speed as on screen, 30, 60 or 90 seconds, a length
+or a speed of one's own. The engine finds the speed for a length (`record_seconds_per_day`,
+`crates/gource-web/src/record/estimate.rs`). A saved preset keeps the length (`record-length`, no option of the
+engine's), and `seconds-per-day=auto` for that speed, so it suits any history.
+
+### The seek bar
+
+The bar is the run's playback time (`0:24 / 1:07`), at the speed in force, not the log's bytes as Gource's slider is. A
+seek shows the history as it stood then: the engine adds and removes only the files that differ from those on screen
+(`crates/gource-core/src/sim/seek.rs`), so nothing else moves, the camera stays, and a paused view stays paused.
+Dragging the bar holds playback and seeks along with the pointer; where a seek takes over 50 ms (about 100,000 files),
+the drag shows only the date and the seek waits for its end. The arrow keys move 5 seconds.
+
+Gource's own seek, which starts on an empty scene, remains what `start-position` and a loop do, and so a recording
+from the current position.
+
 ### Styles
 
 The settings panel opens with a style picker (`src/style-presets.ts`, #183): Default (Gource's own look), Calm, Clear
@@ -92,7 +114,9 @@ and Abstract, and Custom once anything a style sets has changed. A style replace
 every look, playback and label option (colours, sizes, speeds), its own value or Gource's default, so it looks the
 same whatever was set before. Of `hide`, it sets only the date, the labels and the progress bar; the mouse, bloom,
 users, files, the tree, the root, pull requests, AI decorations and custom avatars stay as the viewer set them, and so do avatar faces. It
-never touches filters, the title, the colour seed, the file limit or the end of the run, and never re-simulates. Calm
+never touches filters, the title, the colour seed, the file limit or the end of the run, and never re-simulates. The
+speed it sets (Calm is Slow, the others Normal) is no part of the look: at another speed the style is still that style,
+and a link's own speed replaces the style's. Calm
 and Abstract hide `progress`: the seek bar goes, and so does seeking (Gource does not seek with `hide=progress`). No
 style hides the mouse pointer: a viewer would not expect it gone. A mouse the viewer hides stays hidden whatever the
 style, and so does the progress bar Gource hides with it, which then counts for no style; a link made while Calm and

@@ -26,14 +26,14 @@ test('the options panel changes the engine, and a log by URL keeps its link equa
   await page.goto(`${o.player}/?mock=1${fragment({ src: `${o.logs}/screens.log`, title: 'Linked' })}`);
   await expectState(page, 'playing');
   await expect(page.getByRole('button', { name: 'Copy link to this view' })).toBeVisible();
-  await page.locator('select.speed').selectOption('5');
-  await expect.poll(() => mockCalls(page)).toContain('set_option(seconds-per-day,5)');
-  await expect.poll(() => new URL(page.url()).hash).toContain('o.seconds-per-day=5');
+  await page.locator('select.speed').selectOption('fast');
+  await expect.poll(() => mockCalls(page)).toContain('set_option(time-scale,2)');
+  await expect.poll(() => new URL(page.url()).hash).toContain('o.time-scale=2');
   expect(new URLSearchParams(new URL(page.url()).hash.slice(1)).get('title')).toBe('Linked');
   // The link still plays the same log with the same option.
   await page.reload();
   await expectState(page, 'playing');
-  await expect(page.locator('select.speed')).toHaveValue('5');
+  await expect(page.locator('select.speed')).toHaveValue('fast');
 });
 
 test('a log the player\'s own server on this computer serves (npx gource-online) has no link to copy', async ({ page }) => {
@@ -97,7 +97,7 @@ test('the player sends nothing: no request leaves the player origin besides the 
   await openFile(page, '?mock=1&mock-record=1');
   await page.getByRole('button', { name: 'Settings' }).click();
   await page.locator('#control-panel [data-section="style"] > summary').click();
-  await page.locator('select.speed').selectOption('2');
+  await page.locator('select.speed').selectOption('slow');
   await page.getByRole('button', { name: 'Record video' }).click();
   await page.keyboard.press('Escape');
   // A log by URL: the only other request is the log itself.

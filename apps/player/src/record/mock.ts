@@ -588,6 +588,8 @@ export const mockRecordFactory: RecordFactory = {
     const c = parse(app, json);
     return JSON.stringify(mockPlan(c, null));
   },
+  // The plan's history spans ten days.
+  secondsPerDay: (app, json, seconds) => Number((Math.max(0.1, seconds - Math.max(0, parse(app, json).tail)) / 10).toPrecision(3)),
   parseOptions: (json) => {
     const raw = JSON.parse(json) as Record<string, unknown>;
     const out: Record<string, string> = {};

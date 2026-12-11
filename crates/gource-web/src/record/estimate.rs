@@ -9,11 +9,12 @@
 //! jumps the clock to the next commit once every user has been idle for
 //! `auto_skip_seconds` (of scaled time), which only ever shortens a run.
 //!
-//! - `upper_s` replays the clock on the tick grid, one step per commit: a
+//! - `upper_s` replays the clock and the commit queue on the tick grid: a
 //!   commit ahead of the clock plays on the first tick the clock reaches
-//!   it; a commit already due plays at most one tick later (the queue is
-//!   refilled once per tick), and one older than the last rewinds the clock
-//!   unless `no-time-travel`. Each played commit drops the clock's
+//!   it, together with the commits in the queue that are due by then; the
+//!   queue is refilled, with up to 100 of those already due, on the tick
+//!   after it ran empty. A commit older than the last rewinds the clock
+//!   unless `no-time-travel`. A tick that plays commits drops the clock's
 //!   sub-second remainder, counted as a whole second. Rules that only
 //!   shorten a run (auto-skip, filters, `stop-at-time`) are ignored, so it
 //!   is an upper bound; the tail and one frame of margin are added.
@@ -25,14 +26,19 @@
 //! which drives the progress bar (REC-17).
 
 use gource_core::events::{EventLog, PrPayload};
+use gource_core::pace;
 use gource_core::settings::Settings;
 
 use crate::record::options::HARD_MAX_SECONDS;
 use crate::record::timing::FramePlan;
 
 /// Seconds a commit keeps users busy before the auto-skip idle timer can
-/// start (beams finish, users go idle); heuristic.
-pub const SETTLE_S: f64 = 2.0;
+/// start (beams finish, users go idle); heuristic, from the dry runs of
+/// repositories with many quiet stretches.
+pub const SETTLE_S: f64 = 5.0;
+
+/// Commits the simulation reads ahead at most (`commitqueue_max_size`).
+const QUEUE: usize = 100;
 
 /// Seconds after which an idle user is deleted (`isInactive`).
 const USER_INACTIVE_S: f64 = 10.0;
@@ -155,28 +161,39 @@ fn last_commit_tick(
     if per_tick.is_nan() || per_tick <= 0.0 || range.is_empty() {
         return 1;
     }
-    let first = log.commit(range.start).timestamp as f64;
+    let time = |i: usize| log.commit(i).timestamp as f64;
     // the first commit sets the clock and plays on the first tick
-    let (mut tick, mut clock, mut last) = (1u64, first - 1.0, first);
-    for i in range.start + 1..range.end {
-        let ts = log.commit(i).timestamp as f64;
-        if ts > clock {
-            let k = ((ts - clock) / per_tick).ceil().max(1.0);
-            tick = tick.saturating_add(k as u64);
-            clock += k * per_tick;
-        } else {
-            tick = tick.saturating_add(1);
-            clock += per_tick;
+    let (mut tick, mut clock, mut last) = (0u64, time(range.start), time(range.start));
+    // commits played, and read into the queue
+    let (mut next, mut read) = (range.start, range.start);
+    while next < range.end {
+        // An empty queue is filled, once per tick, up to a commit ahead of the clock.
+        if next == read {
+            loop {
+                read += 1;
+                if read >= range.end || time(read - 1) > clock || read - next >= QUEUE {
+                    break;
+                }
+            }
         }
-        if !settings.no_time_travel && ts < last {
-            // an older commit rewinds the clock
-            clock = ts;
+        let ticks = ((time(next) - clock) / per_tick).ceil().max(1.0);
+        tick = tick.saturating_add(ticks as u64);
+        clock += ticks * per_tick;
+        // The queue's commits that are due play on this tick, its first one at least.
+        let first = next;
+        while next < read && (next == first || time(next) <= clock) {
+            let ts = time(next);
+            if !settings.no_time_travel && ts < last {
+                // an older commit rewinds the clock
+                clock = ts;
+            }
+            last = if settings.no_time_travel {
+                last.max(ts)
+            } else {
+                ts
+            };
+            next += 1;
         }
-        last = if settings.no_time_travel {
-            last.max(ts)
-        } else {
-            ts
-        };
         // the sub-second remainder is dropped
         clock -= 1.0;
         if tick > u64::from(HARD_MAX_SECONDS) * u64::from(plan.tick_hz) {
@@ -275,6 +292,39 @@ pub fn estimate(log: &EventLog, settings: &Settings, fps: u32, tail: f32, max_s:
     }
 }
 
+/// The seconds a day at which the run of `log` with `settings` lasts about
+/// `seconds` of video, `tail` (`record-tail-seconds`) included; the speed in
+/// `settings` does not matter. `None` for a run that has no length to set.
+pub fn seconds_per_day_for(
+    log: &EventLog,
+    settings: &Settings,
+    fps: u32,
+    tail: f32,
+    seconds: f64,
+) -> Option<f64> {
+    let range = commit_range(log, settings);
+    let gaps: Vec<f64> = (range.start + 1..range.end)
+        .map(|i| log.commit(i).timestamp as f64 - log.commit(i - 1).timestamp as f64)
+        // A commit dated before the one ahead of it plays at once.
+        .filter(|&gap| gap > 0.0)
+        .map(|gap| gap / 86_400.0)
+        .collect();
+    if gaps.is_empty() || !seconds.is_finite() {
+        return None;
+    }
+    let body = seconds - tail_seconds(tail, settings) - 1.0 / f64::from(fps.max(1));
+    // in simulated seconds, which are what the speed and auto-skip count
+    let target = body * f64::from(settings.time_scale).max(1e-6);
+    let longest_wait = if settings.auto_skip_seconds >= 0.0 {
+        f64::from(settings.auto_skip_seconds) + SETTLE_S
+    } else {
+        f64::INFINITY
+    };
+    // A run longer than its quiet stretches fill is not to be had.
+    let target = target.min(0.9 * longest_wait * gaps.len() as f64);
+    Some(pace::fit(&gaps, longest_wait, target))
+}
+
 #[cfg(test)]
 mod tests {
     use gource_core::events::{ChangeEvent, ChangeKind, FileChange};
@@ -351,9 +401,9 @@ mod tests {
         let l = log(&[0, 100 * DAY, 100 * DAY + 3600]);
         let s = settings(&[("seconds-per-day", "1")]);
         let e = estimate(&l, &s, 60, 0.0, 0.0);
-        // 100 days capped at 3 + 2 s; one hour is 1/24 s
+        // 100 days capped at 3 + 5 s; one hour is 1/24 s
         assert!(
-            (e.about_s - (5.0 + 1.0 / 24.0 + 1.0 / 60.0)).abs() < 1e-6,
+            (e.about_s - (8.0 + 1.0 / 24.0 + 1.0 / 60.0)).abs() < 1e-6,
             "{}",
             e.about_s
         );
@@ -361,6 +411,50 @@ mod tests {
         let table = e.expected.clone();
         assert!(table.windows(2).all(|w| w[0] <= w[1]));
         assert_eq!(e.body_s(), f64::from(table[2]));
+    }
+
+    #[test]
+    fn the_speed_for_a_length_gives_that_length() {
+        let times: Vec<i64> = (0..40).map(|i| i * DAY + (i / 20) * 900 * DAY).collect();
+        let l = log(&times);
+        for pairs in [
+            &[][..],
+            &[("time-scale", "0.5")],
+            &[("auto-skip-seconds", "1")],
+            &[("disable-auto-skip", "true")],
+            &[("stop-date", "1970-01-15")],
+            &[("start-position", "0.6")],
+            // the speed it had does not matter
+            &[("seconds-per-day", "777")],
+        ] {
+            for (tail, seconds) in [(5.0, 30.0), (0.0, 60.0), (-1.0, 90.0)] {
+                let mut s = settings(pairs);
+                let speed = seconds_per_day_for(&l, &s, 30, tail, seconds).unwrap();
+                s.days_per_second = (1.0 / speed) as f32;
+                let about = estimate(&l, &s, 30, tail, 0.0).about_s;
+                assert!(
+                    (about / seconds - 1.0).abs() < 0.02,
+                    "{pairs:?} {tail} {seconds}: {about}"
+                );
+            }
+        }
+        let s = Settings::default();
+        // as long as the history fills, and as short as the tail leaves
+        assert!(seconds_per_day_for(&l, &s, 30, 5.0, 14_400.0).unwrap() > 1.0);
+        assert!(seconds_per_day_for(&l, &s, 30, 5.0, 1.0).unwrap() > 0.0);
+        assert_eq!(seconds_per_day_for(&log(&[]), &s, 30, 5.0, 60.0), None);
+        assert_eq!(seconds_per_day_for(&log(&[5, 5]), &s, 30, 5.0, 60.0), None);
+        assert_eq!(seconds_per_day_for(&l, &s, 30, 5.0, f64::NAN), None);
+    }
+
+    #[test]
+    fn commits_that_are_due_play_together_in_the_bound() {
+        // 5,000 commits a minute apart, at a thousandth of a second a day
+        let times: Vec<i64> = (0..5000).map(|i| i * 60).collect();
+        let s = settings(&[("seconds-per-day", "0.001")]);
+        let e = estimate(&log(&times), &s, 60, 0.0, 0.0);
+        // 100 of them a tick
+        assert!((0.8..0.9).contains(&e.upper_s), "{}", e.upper_s);
     }
 
     #[test]

@@ -55,6 +55,8 @@ export interface GourceApp {
   pr_hover?(): string;
 
   // playback
+  /** What `seconds-per-day=auto` stands for now: the speed that suits the loaded history. */
+  suited_seconds_per_day(): number | undefined;
   set_paused(paused: boolean): void;
   seek(fraction: number): void;
   date_at(fraction: number): string;
@@ -93,7 +95,13 @@ export interface LogParser {
 export interface EngineStatus {
   date: string;
   time: number;
+  /** Share of the run's playback time played, as `seek` and `date_at` take it. */
   fraction: number;
+  /** Share of the log's bytes played, as the option `start-position` takes it (absent in older engines). */
+  log_fraction?: number;
+  /** Seconds of playback so far, and of the whole run; 0 until the log is complete (absent in older engines). */
+  position?: number;
+  length?: number;
   seekable: boolean;
   paused: boolean;
   finished: boolean;

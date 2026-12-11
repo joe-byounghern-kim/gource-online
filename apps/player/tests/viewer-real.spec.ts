@@ -107,15 +107,29 @@ test('viewer controls visibly change the frame and the simulation', async ({ pag
   // Seek: hovering shows the date there, clicking jumps.
   const seek = await page.locator('.seek').boundingBox();
   await page.mouse.move(seek!.x + seek!.width / 2, seek!.y + seek!.height / 2);
-  await expect(page.locator('.seek-tip')).toHaveText(await page.evaluate(() => window.__gource!.app.date_at(0.5)));
+  await expect(page.locator('.seek-tip')).toContainText(await page.evaluate(() => window.__gource!.app.date_at(0.5)));
   await page.mouse.click(seek!.x + seek!.width / 2, seek!.y + seek!.height / 2);
   await step(page, 1);
   expect((await status(page))!.fraction).toBeGreaterThan(0.45);
+
+  // A paused view stays paused, and shows the files of that time at once.
+  await page.locator('.play-btn').click();
+  await page.evaluate(() => window.__gource!.app.seek(0.9));
+  const late = (await status(page))!;
+  expect(late.paused).toBe(true);
+  await page.evaluate(() => window.__gource!.app.seek(0.1));
+  const early = (await status(page))!;
+  expect(early.files).toBeLessThan(late.files);
+  expect(early.position! / early.length!).toBeCloseTo(0.1, 2);
+  await page.evaluate(() => window.__gource!.app.seek(0.9));
+  expect((await status(page))!.files).toBe(late.files);
+  await page.locator('.play-btn').click();
   await page.evaluate(() => window.__gource!.app.seek(0.02));
   await step(page, 1);
 
   // Speed: 60 ticks are one second, i.e. one day at 1 s/day.
-  await page.selectOption('.speed', '1');
+  const setSpeed = (value: string) => page.evaluate((v) => window.__gource!.app.set_option('seconds-per-day', v), value);
+  await setSpeed('1');
   const t0 = (await status(page))!.time;
   await step(page, 60);
   expect((await status(page))!.time - t0).toBe(86_400);
@@ -124,11 +138,11 @@ test('viewer controls visibly change the frame and the simulation', async ({ pag
   // Gource's keys change settings in the engine; the page follows.
   await page.locator('.gource-canvas').focus();
   await page.keyboard.press('+');
-  await expect(page.locator('.speed')).toHaveValue('0.5');
+  await expect(page.locator('.speed option:checked')).toHaveText('0.5 s/day');
   await page.keyboard.press('v');
   await expect(page).toHaveURL(/o\.camera-mode=track/);
   await page.keyboard.press('v');
-  await page.selectOption('.speed', '10');
+  await setSpeed('10');
   await step(page, 300);
 
   // Wheel zoom and a right drag (rotation) move the camera.

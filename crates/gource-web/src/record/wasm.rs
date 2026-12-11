@@ -275,16 +275,31 @@ impl WasmRecordPlanner {
 /// estimate; it also reports an empty range instead of throwing).
 #[wasm_bindgen]
 pub fn record_plan(app: &GourceApp, options_json: &str) -> Result<String, JsError> {
+    Ok(resolve(app, options_json)?.plan_value(None).to_json())
+}
+
+/// The `seconds-per-day` at which the recording lasts about `seconds`;
+/// `undefined` for a range with no length to set. Same errors as
+/// `record_plan`.
+#[wasm_bindgen]
+pub fn record_seconds_per_day(
+    app: &GourceApp,
+    options_json: &str,
+    seconds: f64,
+) -> Result<Option<f64>, JsError> {
+    Ok(resolve(app, options_json)?.seconds_per_day_for(app.engine().log(), seconds))
+}
+
+fn resolve(app: &GourceApp, options_json: &str) -> Result<RecordSetup, JsError> {
     let request = RecordRequest::from_json(options_json).map_err(js)?;
     let engine = app.engine();
-    let setup = RecordSetup::resolve(
+    RecordSetup::resolve(
         &engine.simulation().settings_snapshot(),
         &request,
         live_view(app),
         engine.log(),
     )
-    .map_err(js)?;
-    Ok(setup.plan_value(None).to_json())
+    .map_err(js)
 }
 
 /// Validate and normalise option pairs (`{name: value}`, recording and

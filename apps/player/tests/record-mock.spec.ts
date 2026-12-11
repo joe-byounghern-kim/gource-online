@@ -523,6 +523,69 @@ test('REC-3, REC-124: record=1 opens the prefilled dialog, never starts, and con
   await expect(page.getByRole('dialog', { name: 'Record video' })).toBeVisible();
 });
 
+test('the length of the video is chosen first, and the speed follows', async ({ page }) => {
+  await openViewer(page);
+  await page.locator('.record-btn').click();
+  const dialog = page.getByRole('dialog', { name: 'Record video' });
+  const length = (name: string) => dialog.getByRole('radio', { name, exact: true });
+  const speed = dialog.locator('#rec-in-spd');
+  const presets = dialog.locator('#rec-presets');
+  const save = async (name: string) => {
+    await dialog.getByLabel('Preset name').fill(name);
+    await dialog.getByRole('button', { name: 'Save preset' }).click();
+    await expect(dialog.locator('.rec-preset-state')).toHaveText(`Saved "${name}".`);
+    const all = await page.evaluate(() => localStorage.getItem('gource.record.presets'));
+    return (JSON.parse(all ?? '{}') as Record<string, Record<string, string>>)[name]!;
+  };
+
+  await expect(length('Same as on screen')).toBeChecked();
+  await expect(speed).toBeHidden();
+  await expect(dialog.locator('#rec-in-seconds')).toBeHidden();
+  const live = await speed.inputValue();
+
+  // A length sets the speed (the mock's history spans ten days, the tail is 5 s).
+  await length('60 seconds').check();
+  await expect(speed).toHaveValue('5.5');
+  await dialog.locator('#rec-in-tail').fill('10');
+  await expect(speed).toHaveValue('5');
+  const sixty = await save('sixty');
+  expect(sixty['record-length']).toBe('60');
+  expect(sixty['seconds-per-day']).toBeUndefined();
+
+  await length('Custom length').check();
+  await dialog.locator('#rec-in-seconds').fill('0');
+  await expect(dialog.locator('.rec-error[data-for="length"]')).toHaveText("the 'length' must be 1 to 14400 seconds");
+  await expect(dialog.locator('.rec-start')).toBeDisabled();
+  await dialog.locator('#rec-in-seconds').fill('45');
+  await expect(speed).toHaveValue('3.5');
+  await expect(dialog.locator('.rec-start')).toBeEnabled();
+
+  // Time scale goes with a length; a speed typed takes over.
+  await dialog.locator('.rec-speed > summary').click();
+  await dialog.locator('#rec-in-timeScale').fill('2');
+  await expect(length('Custom length')).toBeChecked();
+  await speed.fill('4');
+  await expect(length('Custom speed')).toBeChecked();
+  expect((await save('four'))['seconds-per-day']).toBe('4');
+
+  await length('Same as on screen').check();
+  await expect(speed).toHaveValue(live);
+  await expect(dialog.locator('#rec-in-timeScale')).toHaveValue('1');
+
+  // A preset keeps the length, or the speed typed.
+  await presets.selectOption('four');
+  await expect(length('Custom speed')).toBeChecked();
+  await expect(speed).toBeVisible();
+  await expect(speed).toHaveValue('4');
+  await presets.selectOption('sixty');
+  await expect(length('60 seconds')).toBeChecked();
+  await expect(speed).toHaveValue('5');
+  // A style's speed does not replace a length.
+  await presets.selectOption({ label: 'Calm' });
+  await expect(length('60 seconds')).toBeChecked();
+  await expect(dialog.locator('#rec-in-timeScale')).toHaveValue('0.5');
+});
+
 test('US-15: a recipe file prefills the dialog and asks for confirmation', async ({ page }) => {
   await openViewer(page);
   await page.locator('.record-btn').click();

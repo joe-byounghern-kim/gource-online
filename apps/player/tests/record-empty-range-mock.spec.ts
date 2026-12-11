@@ -78,6 +78,7 @@ test('RPA-4: empty estimate disables Record and offers exact activity-neutral co
 test('RPA-4: keyboard widening clears recording range options and replans without exporting', async ({ page }) => {
   const dialog = await openDialog(page);
   await dialog.getByRole('radio', { name: '25 fps', exact: true }).check();
+  await dialog.getByRole('radio', { name: 'Custom speed', exact: true }).check();
   await dialog.locator('#rec-in-spd').fill('4');
   await dialog.locator('#rec-in-tail').fill('9');
   await emptyDates(page);

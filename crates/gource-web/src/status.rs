@@ -11,7 +11,13 @@ pub struct EngineStatus {
     pub date: String,
     /// Simulation clock, unix seconds.
     pub time: i64,
+    /// Share of the run's playback time played, as `seek` takes it.
     pub fraction: f32,
+    /// Share of the log's bytes played, as `start-position` takes it.
+    pub log_fraction: f32,
+    /// Seconds of playback so far, and of the whole run.
+    pub position: f64,
+    pub length: f64,
     pub seekable: bool,
     pub paused: bool,
     pub finished: bool,
@@ -67,6 +73,9 @@ impl EngineStatus {
         for (name, v) in [
             ("time", self.time as f64),
             ("fraction", f64::from(self.fraction)),
+            ("log_fraction", f64::from(self.log_fraction)),
+            ("position", self.position),
+            ("length", self.length),
         ] {
             key(&mut out, name);
             push_number(&mut out, v);
@@ -157,7 +166,7 @@ mod tests {
             ..EngineStatus::default()
         };
         let json = s.to_json();
-        assert!(json.starts_with(r#"{"date":"Monday, \"1\"\n\u0001","time":1230000000,"fraction":0.5,"seekable":false"#), "{json}");
+        assert!(json.starts_with(r#"{"date":"Monday, \"1\"\n\u0001","time":1230000000,"fraction":0.5,"log_fraction":0,"position":0,"length":0,"seekable":false"#), "{json}");
         for field in [
             "paused",
             "finished",

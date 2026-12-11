@@ -111,7 +111,8 @@ export const OPTION_DEFS: ReadonlyArray<OptionDef> = [
   { name: 'hash-seed', label: 'Colour seed', section: 'look', kind: 'text', default: '31', hint: 'Seed of the name/extension colour hash.' },
 
   // --- Playback & camera ---
-  { name: 'seconds-per-day', label: 'Seconds per day', section: 'playback', kind: 'range', min: 0.05, max: 30, step: 0.05, unit: 's', log: true, default: '10' },
+  // `auto` is the web engine's: the speed that suits the loaded history (`gource-core/src/pace.rs`).
+  { name: 'seconds-per-day', label: 'Seconds per day', section: 'playback', kind: 'range', min: 0.05, max: 30, step: 0.05, unit: 's', log: true, default: 'auto', engineDefault: '10' },
   { name: 'time-scale', label: 'Time scale', section: 'playback', kind: 'range', min: 0.1, max: 4, step: 0.1, unit: '×', default: '1' },
   { name: 'auto-skip-seconds', label: 'Auto-skip after', section: 'playback', kind: 'range', min: 0.5, max: 30, step: 0.5, unit: 's', default: '3' },
   { name: 'max-file-lag', label: 'Max file lag', section: 'playback', kind: 'range', min: 0.1, max: 30, step: 0.1, unit: 's', default: '5' },

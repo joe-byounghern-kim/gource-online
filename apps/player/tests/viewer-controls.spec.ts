@@ -72,12 +72,8 @@ test('panel controls call set_option with Gource option names', async ({ page })
   expect(seed?.[1]).toMatch(/^\d+$/);
   expect((await engineCalls(page, 'restart')).length).toBe(restartsBefore + 1);
 
-  // Playback bar speed control.
-  await page.locator('select.speed').selectOption('1');
-  expect((await setOptionCalls(page)).at(-1)).toEqual(['seconds-per-day', '1']);
-
   // The link mirrors the settings.
-  await expect.poll(() => link(page).get('o.seconds-per-day')).toBe('1');
+  await expect.poll(() => link(page).get('o.time-scale')).toBe('2');
   expect(link(page).get('o.background-colour')).toBe('203040');
   expect(link(page).get('o.hide')).toBe('filenames,dirnames');
   expect(link(page).get('o.camera-mode')).toBe('track');
@@ -186,7 +182,8 @@ test('a link restores settings into the engine and the panel', async ({ page }) 
   await expect(panel.locator('[data-hide="filenames"]')).toBeChecked();
   await expect(panel.locator('[data-hide="usernames"]')).toBeChecked();
   await expect(panel.locator('[data-hide="date"]')).not.toBeChecked();
-  await expect(page.locator('select.speed')).toHaveValue('1');
+  await expect(page.locator('select.speed')).toHaveValue('custom');
+  await expect(page.locator('select.speed option:checked')).toHaveText('1 s/day');
   await panel.locator('[data-section="filters"] > summary').click();
   await expect(panel.locator('[data-option="file-filter"]')).toHaveValue('vendor/\n\\.min\\.js$');
 
@@ -261,6 +258,130 @@ test('the pull request controls of a log never ask a server for anything, and th
   await page.locator('#opt-hide-pull-requests').check();
   await expect.poll(() => link(page).get('o.hide')).toBeNull();
   expect(await page.evaluate(() => window.__gource?.app.get_option('hide'))).toBe('');
+});
+
+test('Slow, Normal and Fast are half, once and twice the speed that suits the history', async ({ page }) => {
+  await openViewer(page);
+  const speed = page.getByRole('combobox', { name: 'Speed' });
+  await expect(speed.locator('option')).toHaveText(['Slow', 'Normal', 'Fast']);
+  await expect(speed).toHaveValue('normal');
+  // The player asks for the suited speed before the log starts, and a link leaves it out: it is each history's own.
+  expect(await setOptionCalls(page)).toContainEqual(['seconds-per-day', 'auto']);
+  expect(link(page).has('o.seconds-per-day')).toBe(false);
+
+  const before = (await setOptionCalls(page)).length;
+  await speed.selectOption('fast');
+  await speed.selectOption('slow');
+  await speed.selectOption('normal');
+  expect((await setOptionCalls(page)).slice(before)).toEqual([['time-scale', '2'], ['time-scale', '0.5'], ['time-scale', '1']]);
+  await speed.selectOption('fast');
+  await expect.poll(() => link(page).get('o.time-scale')).toBe('2');
+  await page.reload();
+  await expect(speed).toHaveValue('fast');
+  await expect(speed.locator('option')).toHaveCount(3);
+});
+
+test('a speed of one\'s own shows as a fourth choice, until one of the three is chosen', async ({ page }) => {
+  // A link made before the three speeds keeps its own.
+  await openViewer(page, { 'seconds-per-day': '10' });
+  const speed = page.getByRole('combobox', { name: 'Speed' });
+  await expect(speed.locator('option')).toHaveText(['Slow', 'Normal', 'Fast', '10 s/day']);
+  await expect(speed).toHaveValue('custom');
+  // Gource's default is not the player's: the link holds it.
+  await expect.poll(() => link(page).get('o.seconds-per-day')).toBe('10');
+  await page.getByRole('button', { name: 'Settings' }).click();
+  const panel = page.locator('#control-panel');
+  const value = panel.locator('[data-control="seconds-per-day"] .range-value');
+  await expect(value).toHaveText('10 s');
+  await panel.locator('[data-option="time-scale"]').fill('3');
+  await expect(speed.locator('option:checked')).toHaveText('10 s/day · 3×');
+
+  await speed.selectOption('normal');
+  await expect(speed.locator('option')).toHaveCount(3);
+  await expect(value).toHaveText('Auto');
+  await expect(panel.locator('[data-option="time-scale"]')).toHaveValue('1');
+  await expect.poll(() => [...link(page).keys()].filter((key) => key.startsWith('o.'))).toEqual([]);
+
+  // Back to one of the viewer's own, from the panel or Gource's keys.
+  await panel.locator('[data-option="seconds-per-day"]').fill('1');
+  await expect(speed.locator('option:checked')).toHaveText('30 s/day');
+  await panel.locator('[data-option="time-scale"]').fill('2');
+  // The panel's sliders take effect on the next frame.
+  await expect(speed.locator('option:checked')).toHaveText('30 s/day · 2×');
+  await speed.selectOption('slow');
+  await page.evaluate(() => window.__gource!.app.set_option('time-scale', '3'));
+  await expect(speed.locator('option:checked')).toHaveText('3×');
+});
+
+test('a speed the engine refuses in a link leaves the suited one', async ({ page }) => {
+  await openViewer(page, { 'seconds-per-day': 'soon' });
+  await expect(page.locator('select.speed')).toHaveValue('normal');
+  expect((await setOptionCalls(page)).filter(([name]) => name === 'seconds-per-day').at(-1)).toEqual(['seconds-per-day', 'auto']);
+});
+
+test('dragging the seek bar holds playback where the pointer is', async ({ page }) => {
+  await openViewer(page);
+  const seek = page.locator('.seek');
+  const play = page.locator('.play-btn');
+  const time = page.locator('[data-stat="time"]');
+  const box = (await seek.boundingBox())!;
+  const at = (share: number) => [box.x + box.width * share, box.y + box.height / 2] as const;
+  const paused = async () => (await engineCalls(page, 'set_paused')).map((call) => call.args[0]);
+  await expect(time).toHaveText(/^\d:\d\d \/ \d+:\d\d$/);
+
+  await page.mouse.move(...at(0.3));
+  await page.mouse.down();
+  await page.mouse.move(...at(0.5));
+  await expect.poll(async () => (await engineCalls(page, 'seek')).at(-1)?.args[0]).toBeCloseTo(0.5, 2);
+  await expect.poll(paused).toEqual([true]);
+  // The view is not the viewer's to resume: the button still says so.
+  await expect(play).toHaveAttribute('aria-label', 'Pause');
+  const held = await time.textContent();
+  await page.waitForTimeout(600);
+  expect(await time.textContent()).toBe(held);
+  await page.mouse.up();
+  await expect.poll(paused).toEqual([true, false]);
+
+  // A paused view stays paused.
+  await play.click();
+  await page.mouse.click(...at(0.2));
+  expect((await paused()).at(-1)).toBe(true);
+  await expect(play).toHaveAttribute('aria-label', 'Play');
+
+  // The arrow keys move five seconds.
+  const seconds = async () => {
+    const [minutes, rest] = (await time.textContent())!.split(' / ')[0]!.split(':').map(Number);
+    return minutes! * 60 + rest!;
+  };
+  const before = await seconds();
+  await seek.press('ArrowRight');
+  await expect.poll(seconds).toBeGreaterThanOrEqual(before + 4);
+  expect(await seconds()).toBeLessThanOrEqual(before + 6);
+  await expect(seek).toHaveAttribute('aria-valuetext', /^\d:\d\d of \d+:\d\d$/);
+});
+
+test('a slow seek waits until the seek bar is let go', async ({ page }) => {
+  await openViewer(page);
+  await page.evaluate(() => {
+    const app = window.__gource!.app;
+    const seek = app.seek.bind(app);
+    app.seek = (fraction) => {
+      const until = performance.now() + 80;
+      while (performance.now() < until);
+      seek(fraction);
+    };
+  });
+  const box = (await page.locator('.seek').boundingBox())!;
+  const seeks = async () => (await engineCalls(page, 'seek')).length;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(box.x + box.width * 0.2, y);
+  await page.mouse.down();
+  for (const share of [0.3, 0.4, 0.5, 0.6]) await page.mouse.move(box.x + box.width * share, y);
+  await expect.poll(seeks).toBe(1);
+  await expect(page.locator('.seek-tip')).toBeVisible();
+  await page.mouse.up();
+  await expect.poll(seeks).toBe(2);
+  expect((await engineCalls(page, 'seek')).at(-1)?.args[0]).toBeCloseTo(0.6, 1);
 });
 
 test('playback controls, seek tooltip and input forwarding', async ({ page }) => {
