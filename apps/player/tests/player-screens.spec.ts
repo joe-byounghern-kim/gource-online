@@ -157,6 +157,7 @@ test('back from a log by URL leaves no link to it, and its recording offers no r
   await page.evaluate(() => Object.assign(((window as unknown as { __recordTest?: object }).__recordTest ??= {}), { sink: 'blob' }));
   await page.getByRole('button', { name: 'Record video' }).click();
   const dialog = page.locator('.rec-dialog');
+  await dialog.locator('.rec-fold-more > summary').click();
   await dialog.locator('input[name="rec-size"][value="1280x720"]').check();
   await dialog.locator('#rec-in-max').fill('2');
   await dialog.locator('.rec-start').click();

@@ -19,27 +19,33 @@ async function openWide(page: Page): Promise<void> {
 
 test('wide current-position preparation uses real budgeted slices on every API entry path', async ({ page }, info) => {
   await openWide(page);
+  // Trigger lazy loading of the separate recorder Wasm module via the real Record entry point, then close the dialog.
+  await page.locator('.record-btn').click();
+  await expect(page.getByRole('dialog', { name: 'Record video' })).toBeVisible({ timeout: 30_000 });
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog', { name: 'Record video' })).toBeHidden();
   const result = await page.evaluate(async (start) => {
-    // Import the already initialized bindings module from this test build.
+    // Import the already initialized separate recorder bindings module from this test build.
     // No production test hook or second Wasm instance is introduced.
-    const urls = performance.getEntriesByType('resource').map((e) => e.name).filter((s) => /\/gource_web-[^/]+\.js$/.test(s));
+    const urls = performance.getEntriesByType('resource').map((e) => e.name).filter((s) => /\/gource_web_record(?:-[^/]+)?\.js$/.test(s));
     let wasm: any;
     for (const url of urls) {
       const mod = await import(/* @vite-ignore */ url);
-      if (mod.GourceRecorder) { wasm = mod; break; }
+      if (mod.GourceRecorder && mod.RecordSnapshot) { wasm = mod; break; }
     }
     if (!wasm) throw new Error('recording bindings were not loaded');
-    const app = window.__gource!.app;
+    const app = window.__gource!.app as any;
+    const snap = wasm.RecordSnapshot.create(app.export_log_batch(), app.export_record_meta());
     const json = JSON.stringify({ 'start-position': start, 'seconds-per-day': '1', 'record-viewport': '1280x720', 'record-framerate': '30', 'record-max-seconds': '1' });
     const time = <T>(fn: () => T): [T, number] => { const t = performance.now(); const result = fn(); return [result, performance.now() - t]; };
     const next = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
     // A fresh WebGL context can block in the driver independently of scene
     // preparation. Measure the existing whole-history path as the control.
     const controlJson = JSON.stringify({ 'start-position': '', 'record-viewport': '1280x720', 'record-max-seconds': '1' });
-    const [control, baselineCreate] = time(() => wasm.GourceRecorder.create(app, undefined, controlJson));
+    const [control, baselineCreate] = time(() => wasm.GourceRecorder.create(snap, undefined, controlJson));
     control.free();
     await next();
-    const [rec, create] = time(() => wasm.GourceRecorder.create(app, undefined, json));
+    const [rec, create] = time(() => wasm.GourceRecorder.create(snap, undefined, json));
     let last = performance.now();
     const gaps: number[] = [];
     const timer = setInterval(() => { const now = performance.now(); gaps.push(now - last); last = now; }, 1);
@@ -48,7 +54,7 @@ test('wide current-position preparation uses real budgeted slices on every API e
       const preview: number[] = [];
       for (let i = 0; i < 4; i++) { const [ready, ms] = time(() => rec.preview_for(0, 8)); if (ready) throw new Error('wide preview unexpectedly finished in four slices'); preview.push(ms); await next(); }
       const [, reconfigure] = time(() => rec.reconfigure(json)); // Cancel the partial preview.
-      const [p, plannerCreate] = time(() => wasm.RecordPlanner.create(app, json)); planner = p;
+      const [p, plannerCreate] = time(() => wasm.RecordPlanner.create(snap, json)); planner = p;
       const exact: number[] = [];
       for (let i = 0; i < 4; i++) { const [, ms] = time(() => planner.run_for(8)); exact.push(ms); await next(); }
       const planned = JSON.parse(planner.result_json());
@@ -75,7 +81,7 @@ test('wide current-position preparation uses real budgeted slices on every API e
       const sorted = [...slices].sort((a, b) => a - b);
       return { directories: 5000, baselineCreate, create, reconfigure, begin, plannerCreate, preview, exact, partial, planned, cancelledFrames, cancellationDelivered,
         total, slices: slices.length, sliceMax: Math.max(...slices), sliceP99: sorted[Math.floor(sorted.length * 0.99)], heartbeatMaxGap: Math.max(...gaps), heartbeats: gaps.length, stats, frames };
-    } finally { clearInterval(timer); planner?.free(); rec.free(); }
+    } finally { clearInterval(timer); planner?.free(); rec.free(); snap.free(); }
   }, position);
   console.log(JSON.stringify({ widePreparation: result }));
   await info.attach('wide-preparation.json', { body: JSON.stringify(result, null, 2), contentType: 'application/json' });
@@ -105,7 +111,9 @@ for (const choice of ['Discard', 'Stop and save'] as const) test(`Cancel and ${c
   await page.evaluate(() => window.__gource!.step(1));
   await page.locator('.record-btn').click();
   const dialog = page.locator('.rec-dialog');
+  await dialog.getByRole('button', { name: 'Change…', exact: true }).click();
   await dialog.getByRole('radio', { name: 'From current position', exact: true }).check();
+  await dialog.locator('.rec-fold-more > summary').click();
   await dialog.locator('input[name="rec-size"][value="1280x720"]').check();
   await dialog.locator('#rec-in-max').fill('1');
   await expect(dialog.locator('.rec-start')).toBeEnabled();

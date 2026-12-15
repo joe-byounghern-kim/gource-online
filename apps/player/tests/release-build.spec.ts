@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 
 const WASM = fileURLToPath(new URL('../../../packages/viewer/src/wasm/gource_web_bg.wasm', import.meta.url));
 const LOG = '1704067200|Alice|A|/src/a.rs\n';
-const MIME: Record<string, string> = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm', '.css': 'text/css', '.ttf': 'font/ttf' };
+const MIME: Record<string, string> = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm', '.css': 'text/css', '.ttf': 'font/ttf', '.png': 'image/png' };
 
 test.skip(!existsSync(WASM), 'needs scripts/build-web.sh');
 
@@ -69,9 +69,13 @@ test('a release build has no test hooks or sample logs, ignores the test switche
 
     const policy = /^ {2}Content-Security-Policy: (.+)$/m.exec(headers)![1]!;
     const requested: string[] = [];
-    server = createServer((req, res) => {
+    // Hold wasm until both PNGs are requested. Test ordering, not elapsed time.
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    server = createServer(async (req, res) => {
       const path = new URL(req.url!, 'http://x').pathname;
       requested.push(path);
+      if (path.endsWith('.wasm')) await held;
       res.setHeader('Content-Security-Policy', policy);
       if (path === '/same.log') { res.setHeader('Content-Type', 'text/plain'); res.end(LOG); return; }
       try {
@@ -85,7 +89,32 @@ test('a release build has no test hooks or sample logs, ignores the test switche
     });
     await new Promise<void>((done) => server!.listen(0, '127.0.0.1', done));
     const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
-    await page.goto(`${origin}/?mock=1&mock-record=1&fixed-dt=0.0166667#src=${encodeURIComponent('/same.log')}`);
+    // Observe actual WebGL uploads before the first draw, including channel layout.
+    await page.addInitScript(() => {
+      const gl = WebGL2RenderingContext.prototype;
+      const uploads: string[] = [];
+      gl.texImage2D = new Proxy(gl.texImage2D, {
+        apply(target, context, args) {
+          if (args[8] instanceof Uint8Array) uploads.push([args[3], args[4], args[6], args[8].length].join('/'));
+          return Reflect.apply(target, context, args);
+        },
+      });
+      gl.drawElements = new Proxy(gl.drawElements, {
+        apply(target, context, args) {
+          document.documentElement.dataset.firstUploads ??= uploads.join(',');
+          return Reflect.apply(target, context, args);
+        },
+      });
+    });
+    try {
+      await page.goto(`${origin}/?mock=1&mock-record=1&fixed-dt=0.0166667#src=${encodeURIComponent('/same.log')}`, { waitUntil: 'domcontentloaded' });
+      await expect.poll(() => requested.some(path => path.endsWith('.wasm')), { timeout: 20_000 }).toBe(true);
+      const requestedAtlases = () => ['avatars', 'decorations'].filter(name =>
+        requested.some(path => path.startsWith('/assets/' + name + '-') && path.endsWith('.png')));
+      await expect.poll(requestedAtlases, { timeout: 10_000 }).toEqual(['avatars', 'decorations']);
+    } finally {
+      release();
+    }
     await expect(page.locator('main[data-screen="viewer"]')).toBeVisible({ timeout: 30_000 });
     await expect(page.locator('.seek')).toBeEnabled({ timeout: 30_000 });
     const globals = await page.evaluate(() => {
@@ -93,6 +122,28 @@ test('a release build has no test hooks or sample logs, ignores the test switche
       return ['__gource', '__gourceMock', '__record', '__recordTest', '__recordSink'].filter((name) => w[name] !== undefined);
     });
     expect(globals).toEqual([]);
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.firstUploads?.split(','))).toEqual(
+      expect.arrayContaining(['512/384/6410/393216', '256/256/6408/262144']), // LUMINANCE_ALPHA and RGBA
+    );
+    for (const name of ['avatars', 'decorations']) {
+      const matches = requested.filter(path => new RegExp('^/assets/' + name + '-[A-Za-z0-9_-]{8}\\.png$').test(path));
+      expect(matches).toHaveLength(1);
+      expect(readFileSync(join(dir, matches[0]!)).equals(readFileSync(new URL('../../../data/' + name + '.png', import.meta.url)))).toBe(true);
+    }
+    // Missing or mismatched files must surface a startup error before playback.
+    await page.route('**/assets/avatars-*.png', route => route.fulfill({ status: 404 }));
+    await page.goto(`${origin}/?missing=1#src=/same.log`);
+    await expect(page.getByText(/Cannot load avatars atlas.*404/)).toBeVisible({ timeout: 20_000 });
+    await page.unroute('**/assets/avatars-*.png');
+    // The same page can retry after a failed request without a new wasm instance.
+    await page.locator('.player-file-input').setInputFiles({ name: 'retry.log', mimeType: 'text/plain', buffer: Buffer.from(LOG) });
+    await expect(page.locator('.seek')).toBeEnabled({ timeout: 30_000 });
+    await page.route('**/assets/decorations-*.png', route => route.fulfill({
+      contentType: 'image/png', body: readFileSync(new URL('../../../data/avatars.png', import.meta.url)),
+    }));
+    await page.goto(`${origin}/?mismatch=1#src=/same.log`);
+    await expect(page.getByText(/Cannot load decorations atlas.*this engine needs/)).toBeVisible({ timeout: 20_000 });
+
     expect(requested.filter((path) => /mock/.test(path))).toEqual([]);
     expect((await page.request.get(`${origin}/samples/file-removal.log`)).status()).toBe(404);
   } finally {

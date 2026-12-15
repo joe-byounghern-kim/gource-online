@@ -8,6 +8,15 @@ thread by a worker. Controls, panels and recording belong to the page around it.
 Importing the package defines the element. The engine module is generated into `src/wasm/` by
 `scripts/build-web.sh`; `mock` uses the Canvas2D mock engine instead.
 
+The real engine needs the two same-origin PNGs emitted by Vite under the configured base
+(`assets/avatars-<hash>.png` and `assets/decorations-<hash>.png`). Ship the whole build together,
+serve these files as `image/png` and keep older hashed files available for cached pages.
+The page uses `DecompressionStream('deflate')` to retain straight alpha and verifies decoded
+pixels against the wasm build before creating the first renderer. Missing or mismatched atlases
+fail startup. Parser workers and the mock engine do not fetch them. A harness importing the
+raw wasm bindings directly must await `installAtlases(module, avatarsURL, decorationsURL)`
+from `src/engine/png.mjs` after initialization and before rendering.
+
 ## What comes from Gource
 
 | Folder | What | Gource source |

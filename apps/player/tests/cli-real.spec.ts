@@ -159,11 +159,22 @@ test('npx gource-online plays and records the checkout in the real engine, on it
     // The player (a release build: it has no placeholder engine) ran the real wasm engine on every commit.
     await expect(page.locator('[data-stat="commits"]')).toContainText('3 / 3 commits', { timeout: 60_000 });
     expect(loaded.some((path) => path.endsWith('.wasm'))).toBe(true);
+    expect(loaded.filter(path => /\/assets\/(avatars|decorations)-[\w-]+\.png$/.test(path))).toHaveLength(2);
     expect(loaded.some((path) => /\/mock-[^/]*\.js$/.test(path))).toBe(false);
     expect(output.text).toContain('Public repositories and sign-in features: https://gource.online');
     await page.waitForTimeout(2000);
     await page.screenshot({ path: test.info().outputPath('cli-viewer.png') });
+    // The recording link opens a fresh document. Its first Record must use
+    // playback's atlas pair even if the server cannot supply a second copy.
+    const atlases = new Set<string>();
+    await page.route(/\/assets\/(avatars|decorations)-[\w-]+\.png$/, route => {
+      const path = new URL(route.request().url()).pathname;
+      if (atlases.has(path)) return route.fulfill({ status: 503 });
+      atlases.add(path);
+      return route.continue();
+    });
     await downloadRecording(page, link);
+    expect(atlases.size).toBe(2);
     expect(elsewhere).toEqual([]);
 
     // The history is not readable without the per-run token.

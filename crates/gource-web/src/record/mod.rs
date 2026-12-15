@@ -40,7 +40,7 @@ pub mod source;
 pub mod stop;
 pub mod timing;
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", feature = "wasm-exports"))]
 pub(crate) mod wasm;
 
 use std::fmt;

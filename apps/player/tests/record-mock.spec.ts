@@ -27,12 +27,18 @@ async function setTest(page: Page, config: RecordTestConfig): Promise<void> {
   await page.evaluate((c) => Object.assign((window.__recordTest ??= {}), c), config);
 }
 
+async function openFold(dialog: Locator, cls: string): Promise<void> {
+  const fold = dialog.locator(`details.${cls}`);
+  if ((await fold.getAttribute('open')) === null) await fold.locator('> summary').click();
+}
+
 /** Opens the dialog and picks a small, short recording. */
 async function openDialog(page: Page, opts: { size?: string; fps?: string; max?: string } = {}) {
   await page.locator('.record-btn').click();
   await expect(page.getByRole('dialog', { name: 'Record video' })).toBeVisible();
   // The accessible name follows the screen ("Recording", "Saved"), so keep a stable locator.
   const dialog = page.locator('.rec-dialog');
+  await openFold(dialog, 'rec-fold-more');
   await dialog.locator(`input[name="rec-size"][value="${opts.size ?? '1280x720'}"]`).check();
   await dialog.locator(`input[name="rec-fps"][value="${opts.fps ?? '30'}"]`).check();
   if (opts.max !== undefined) await dialog.locator('#rec-in-max').fill(opts.max);
@@ -471,10 +477,13 @@ test('T-10: the ladder note shows a downgrade, and an empty range blocks Record'
   });
   await page.locator('.record-btn').click();
   const dialog = page.getByRole('dialog', { name: 'Record video' });
+  await openFold(dialog, 'rec-fold-more');
   await dialog.locator('input[name="rec-size"][value="1280x720"]').check();
   await expect(dialog.locator('.rec-encoder')).toContainText('software preferred');
   await expect(dialog.locator('.rec-encoder')).toContainText('using software encoding');
+  await expect(dialog.locator('.rec-encoder-notice')).toContainText('using software encoding');
 
+  await dialog.getByRole('button', { name: 'Change…', exact: true }).click();
   await dialog.locator('input[name="rec-range"][value="dates"]').check();
   await dialog.locator('#rec-in-startDate').fill('2150-01-01');
   await expect(dialog.locator('.rec-estimate')).toContainText('No activity in this range');
@@ -484,6 +493,7 @@ test('T-10: the ladder note shows a downgrade, and an empty range blocks Record'
 test('dry run, PNG still, remembered values, presets', async ({ page }) => {
   await openViewer(page);
   let dialog = await openDialog(page, { size: '1080x1920', fps: '25' });
+  await openFold(dialog, 'rec-details');
   await dialog.getByRole('button', { name: 'Calculate exact length' }).click();
   await expect(dialog.locator('.rec-estimate')).toContainText('Exactly');
 
@@ -491,8 +501,9 @@ test('dry run, PNG still, remembered values, presets', async ({ page }) => {
   await dialog.getByRole('button', { name: 'Save frame as PNG' }).click();
   expect((await png).suggestedFilename()).toMatch(/^gource_1080x1920_25fps_.*\.png$/);
 
-  await dialog.getByLabel('Preset name').fill('vertical');
-  await dialog.getByRole('button', { name: 'Save preset' }).click();
+  await openFold(dialog, 'rec-fold-reuse');
+  await dialog.getByLabel('Setup name').fill('vertical');
+  await dialog.getByRole('button', { name: 'Save browser setup' }).click();
   await expect(dialog.locator('.rec-preset-state')).toContainText('Saved "vertical"');
 
   // Record so the values are remembered.
@@ -505,6 +516,8 @@ test('dry run, PNG still, remembered values, presets', async ({ page }) => {
   await openViewer(page);
   await page.locator('.record-btn').click();
   dialog = page.getByRole('dialog', { name: 'Record video' });
+  await openFold(dialog, 'rec-fold-more');
+  await openFold(dialog, 'rec-fold-reuse');
   await expect(dialog.locator('input[name="rec-size"][value="1080x1920"]')).toBeChecked();
   await expect(dialog.locator('input[name="rec-fps"][value="25"]')).toBeChecked();
   await dialog.locator('input[name="rec-size"][value="1280x720"]').check();
@@ -537,8 +550,9 @@ test('T-25: no Record on touch-first narrow screens; storage that throws leaves 
   await openViewer(page);
   const dialog = await openDialog(page);
   await expect(dialog.locator('input[name="rec-fps"][value="30"]')).toBeChecked();
-  await dialog.getByLabel('Preset name').fill('x');
-  await dialog.getByRole('button', { name: 'Save preset' }).click();
+  await openFold(dialog, 'rec-fold-reuse');
+  await dialog.getByLabel('Setup name').fill('x');
+  await dialog.getByRole('button', { name: 'Save browser setup' }).click();
   await expect(dialog.locator('.rec-preset-state')).toContainText('does not allow');
   await ctx.close();
 });
@@ -582,6 +596,7 @@ test('branding: unticking turns it off, and a link turns it off with off, false 
     await page.goto(playing(LOG, {}, `${RECORDING}&record=1&record-branding=${branding}&record-title-card=${titleCard}`));
     const linked = page.getByRole('dialog', { name: 'Record video' });
     await expect(linked).toBeVisible({ timeout: 15_000 });
+    await openFold(linked, 'rec-fold-more');
     await expect(linked.getByRole('checkbox', { name: 'gource.online mark and end card' })).not.toBeChecked();
     await expect(linked.getByRole('checkbox', { name: 'Title card' })).not.toBeChecked();
     expect(await recordOptions(page)).toMatchObject({ 'record-branding': 'off', 'record-title-card': 'off' });
@@ -593,6 +608,7 @@ test('branding: unticking turns it off, and a link turns it off with off, false 
   await expect(refused).toBeVisible({ timeout: 15_000 });
   expect((await recordOptions(page))['record-branding']).toBe('maybe');
   await expect(refused.locator('.rec-error, .rec-estimate').filter({ hasText: "invalid value 'maybe' for 'record-branding'" }).first()).toBeVisible();
+  await openFold(refused, 'rec-fold-more');
   await refused.getByRole('checkbox', { name: 'gource.online mark and end card' }).uncheck();
   expect((await recordOptions(page))['record-branding']).toBe('off');
 });
@@ -628,7 +644,8 @@ test('a download link fits the history, needs confirmation and leaves the next m
   await page.goto(playing(LOG, {}, `${RECORDING}&record=1&record-download=1&record-length=30&record-max-seconds=30&record-viewport=1280x720&record-framerate=30`));
   const dialog = page.getByRole('dialog', { name: 'Record video' });
   await expect(dialog).toBeVisible({ timeout: 15_000 });
-  await expect(dialog.getByRole('radio', { name: '30 seconds', exact: true })).toBeChecked();
+  await expect(dialog.getByRole('radio', { name: 'Custom length', exact: true })).toBeChecked();
+  await expect(dialog.locator('#rec-in-seconds')).toHaveValue('30');
   await expect(dialog.locator('#rec-in-spd')).toHaveValue('2.5');
   await expect(dialog.getByLabel('Use browser download')).toBeChecked();
   expect(await state(page)).toBe('configuring');
@@ -639,7 +656,7 @@ test('a download link fits the history, needs confirmation and leaves the next m
   await expect(confirm).toContainText('Browser download');
   expect(await page.evaluate(() => window.__record!.output())).toBeNull();
   await confirm.getByRole('button', { name: 'Back' }).click();
-  await dialog.getByRole('radio', { name: '60 seconds', exact: true }).check();
+  await dialog.locator('#rec-in-seconds').fill('60');
   await dialog.locator('.rec-start').click();
   await expect(confirm.locator('.rec-supplied-list')).not.toContainText('record-length');
   await confirm.getByRole('button', { name: 'Start recording' }).click();
@@ -703,9 +720,10 @@ test('the length of the video is chosen first, and the speed follows', async ({ 
   const speed = dialog.locator('#rec-in-spd');
   const presets = dialog.locator('#rec-presets');
   const save = async (name: string) => {
-    await dialog.getByLabel('Preset name').fill(name);
-    await dialog.getByRole('button', { name: 'Save preset' }).click();
-    await expect(dialog.locator('.rec-preset-state')).toHaveText(`Saved "${name}".`);
+    await openFold(dialog, 'rec-fold-reuse');
+    await dialog.getByLabel('Setup name').fill(name);
+    await dialog.getByRole('button', { name: 'Save browser setup' }).click();
+    await expect(dialog.locator('.rec-preset-state')).toHaveText(`Saved "${name}" in this browser.`);
     const all = await page.evaluate(() => localStorage.getItem('gource.record.presets'));
     return (JSON.parse(all ?? '{}') as Record<string, Record<string, string>>)[name]!;
   };
@@ -716,15 +734,16 @@ test('the length of the video is chosen first, and the speed follows', async ({ 
   const live = await speed.inputValue();
 
   // A length sets the speed (the mock's history spans ten days, the tail is 5 s).
-  await length('60 seconds').check();
+  await length('Custom length').check();
+  await dialog.locator('#rec-in-seconds').fill('60');
   await expect(speed).toHaveValue('5.5');
+  await openFold(dialog, 'rec-fold-more');
   await dialog.locator('#rec-in-tail').fill('10');
   await expect(speed).toHaveValue('5');
   const sixty = await save('sixty');
   expect(sixty['record-length']).toBe('60');
   expect(sixty['seconds-per-day']).toBeUndefined();
 
-  await length('Custom length').check();
   await dialog.locator('#rec-in-seconds').fill('0');
   await expect(dialog.locator('.rec-error[data-for="length"]')).toHaveText("the 'length' must be 1 to 14400 seconds");
   await expect(dialog.locator('.rec-start')).toBeDisabled();
@@ -745,16 +764,19 @@ test('the length of the video is chosen first, and the speed follows', async ({ 
   await expect(dialog.locator('#rec-in-timeScale')).toHaveValue('1');
 
   // A preset keeps the length, or the speed typed.
+  await openFold(dialog, 'rec-fold-reuse');
   await presets.selectOption('four');
   await expect(length('Custom speed')).toBeChecked();
   await expect(speed).toBeVisible();
   await expect(speed).toHaveValue('4');
   await presets.selectOption('sixty');
-  await expect(length('60 seconds')).toBeChecked();
+  await expect(length('Custom length')).toBeChecked();
+  await expect(dialog.locator('#rec-in-seconds')).toHaveValue('60');
   await expect(speed).toHaveValue('5');
   // A style's speed does not replace a length.
-  await presets.selectOption({ label: 'Calm' });
-  await expect(length('60 seconds')).toBeChecked();
+  await openFold(dialog, 'rec-fold-more');
+  await dialog.locator('input[name="rec-style"][value="calm"]').check();
+  await expect(length('Custom length')).toBeChecked();
   await expect(dialog.locator('#rec-in-timeScale')).toHaveValue('0.5');
 });
 

@@ -321,7 +321,7 @@ By module (from a build with symbol names, `CARGO_PROFILE_RELEASE_STRIP=false`, 
 | `gource_web::record` + `gource_mux` | +48,075 (new) | the recorder and the MP4 muxer (F3) |
 | avatar atlas (data) | +43,548 (new) | 512x384 grey+alpha, embedded raw |
 | `gource_core::sim` | +35,693 | the simulation, with AI decorations, pull requests and avatars |
-| decorations atlas (data) | +33,044 (new) | 256x512 grey+alpha, embedded raw |
+| decorations atlas (data) | +33,044 (new) | 256x256 RGBA, embedded raw |
 | `gource_core::events` + `gource_sources::*` | ≈ +45,000 | the batch log format, git and attribution parsing (F1) |
 | `gource_core::{style, options, avatar, pull_request, view_hash}` | ≈ +23,500 | styles, options, avatar faces, pull requests |
 | `core`, `alloc`, `hashbrown` (generic code they instantiate) | ≈ +9,300 | |
@@ -329,6 +329,34 @@ By module (from a build with symbol names, `CARGO_PROFILE_RELEASE_STRIP=false`, 
 The two atlases (74.8 KiB gzip together) and the recorder (46.9 KiB) are the parts that can move out of the module
 without changing what it does. By these separate figures, moving the atlases alone would bring the growth to about
 195 KiB (under the budget) and the recorder alone to about 223 KiB (12.6 KiB over); the real effect needs a rebuild. No change made here.
+
+### External atlas release comparison
+
+Measured on macOS arm64 with Rust 1.98.1, wasm-bindgen 0.2.129, Node 24.19.0 and pnpm 10.34.5.
+For each revision use the release flags from `scripts/build-web.sh --release` (cargo release for
+wasm32-unknown-unknown, wasm-bindgen --target web). On shells where the old script fails on the
+empty bindgen argument array, invoke wasm-bindgen directly with no debug flags. For the generated
+`gource_web_bg.wasm` use `wc -c < "$wasm"`, `gzip -9c "$wasm" | wc -c` and
+`brotli -q 11 -c "$wasm" | wc -c`. The gzip header includes the basename (19 bytes including
+the terminator). Compressor implementations and builds can vary slightly across hosts.
+
+| Engine | Raw bytes | gzip -9 | Brotli 11 | gzip growth |
+| --- | ---: | ---: | ---: | ---: |
+| 8a3ecec | 1,558,465 | 319,067 | 250,838 | 0 |
+| beta.9 fbda875 | 2,747,403 | 595,000 | 460,296 | 275,933 |
+| External atlases | 2,094,911 | 518,765 | 400,644 | 199,698 |
+
+The earlier breakdown identified the avatar and decoration data as two of the largest contributors.
+Moving both out saves 76,235 gzip bytes in the rebuilt module. The recorder remains in the engine.
+CI runs `node scripts/check-wasm-size.mjs` immediately after the release build. The limit is
+319,067 + 210 × 1,024 = 534,107 bytes. The same check fails on beta.9 by 60,893 bytes and passes
+with 15,342 bytes to spare here.
+
+Cold engine plus atlas transfer includes two additional same-origin requests for the PNGs
+(52,198 bytes for avatars and 45,445 for decorations, served as-is). Totals are 2,192,554 raw,
+616,408 with gzip wasm and 498,287 with Brotli wasm. That is **21,408 more bytes** with gzip
+on a cold load. Unchanged atlas URLs can be cached independently. These figures exclude JS,
+fonts, logs, headers and other page resources.
 
 ## How to rerun
 
@@ -374,3 +402,17 @@ GL=nvidia FINISH=1 scripts/perf/cpp-timing/run.sh $S/logs/stress.log $S/cpp/stre
 For a before/after comparison, build the other revision from
 `git archive <rev>` into a scratch directory with its own `CARGO_TARGET_DIR`,
 stage it with its own `stage-site.sh` and serve it on a second port.
+
+## Recorder module separation (REC-119)
+
+`gource-web` builds initial playback with `--no-default-features --features wasm-exports` (omitting `gource_web::record` and `gource-mux`), while `gource-web-record` builds the lazy recorder module (`gource_web_record_bg.wasm`) fetched only when a viewer first opens Record.
+
+Measured with `scripts/build-web.sh --release` (Rust 1.98.1, `wasm-bindgen 0.2.129`, `gzip -9` matching `scripts/build-web.sh`):
+
+| Artifact | Raw bytes | gzip -9 bytes | Brotli bytes | Delta vs `8a3ecec` (319,067 gzip) |
+|---|---:|---:|---:|---:|
+| `0.2.0-beta.9` combined `gource_web_bg.wasm` | 2,718,860 | 595,000 | — | +275,933 (+269.5 KiB) |
+| Split playback `gource_web_bg.wasm` (initial load) | 2,579,220 | 532,202 | 412,494 | +213,135 (+208.1 KiB, under +210 KiB ceiling) |
+| Lazy recorder `gource_web_record_bg.wasm` (first Record only) | 2,582,201 | 529,567 | 410,724 | loaded on demand |
+
+Playback drops by 62,798 gzip -9 bytes (-61.3 KiB) compared with `0.2.0-beta.9` and is under the 534,107-byte (`8a3ecec` + 210 KiB) ceiling on its own. Combining this split with external PNG atlases further drops playback `gource_web_bg.wasm` to 456,267 gzip -9 bytes (+137,200 over `8a3ecec`, 77,840 bytes below the ceiling) and lazy `gource_web_record_bg.wasm` to 452,850 gzip -9 bytes.

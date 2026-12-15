@@ -186,6 +186,9 @@ pub struct Engine<B: Backend, C: Clock> {
     /// `zone_scanned` commits.
     log_range: Option<(i64, i64)>,
     zone_scanned: usize,
+    /// Monotonic counter bumped whenever the log is cleared or extended so
+    /// cached recorder snapshots invalidate even when commit counts match.
+    log_revision: u64,
 }
 
 impl<B: Backend, C: Clock> Engine<B, C> {
@@ -213,6 +216,7 @@ impl<B: Backend, C: Clock> Engine<B, C> {
             zone_range: None,
             log_range: None,
             zone_scanned: 0,
+            log_revision: 0,
         }
     }
 
@@ -268,6 +272,10 @@ impl<B: Backend, C: Clock> Engine<B, C> {
         &self.log
     }
 
+    pub fn log_revision(&self) -> u64 {
+        self.log_revision
+    }
+
     pub fn simulation(&self) -> &Simulation {
         &self.sim
     }
@@ -286,6 +294,7 @@ impl<B: Backend, C: Clock> Engine<B, C> {
     /// and entity.
     pub fn begin_log(&mut self) {
         self.log.clear();
+        self.log_revision = self.log_revision.wrapping_add(1);
         self.sim.restart(&self.log);
     }
 
@@ -293,6 +302,7 @@ impl<B: Backend, C: Clock> Engine<B, C> {
     /// duplicated or corrupt batch) the log is unchanged.
     pub fn append_batch(&mut self, batch: &[u8]) -> Result<BatchSummary, BatchError> {
         let summary = apply_batch(&mut self.log, batch)?;
+        self.log_revision = self.log_revision.wrapping_add(1);
         self.update_zone();
         Ok(summary)
     }
@@ -677,7 +687,7 @@ impl<B: Backend, C: Clock> Engine<B, C> {
     /// Full frozen PR labels for the DOM fallback. Queried by the host at its
     /// status interval, never during frame construction or provider acquisition.
     pub fn pr_hover(&self) -> String {
-        use crate::record::json::{self, Value};
+        use crate::snapshot::push_json_str;
         use gource_core::pull_request::PrPhase;
         let Some(node) = self.sim.hovered_pr() else {
             return "null".into();
@@ -695,30 +705,29 @@ impl<B: Backend, C: Clock> Engine<B, C> {
                 .unwrap_or("Open proposal"),
         };
         let path = self.log.str(node.path);
-        json::object([
-            (
-                "title",
-                json::string(path.rsplit('/').next().unwrap_or(path)),
-            ),
-            ("owner", json::string(self.log.str(node.owner))),
-            ("actor", json::string(self.log.str(node.actor))),
-            ("action", json::string(action)),
-            (
-                "target",
-                node.target
-                    .map_or(Value::Null, |id| json::string(self.log.str(id))),
-            ),
-            // Decimal text avoids rounding extreme replay ages in JavaScript.
-            (
-                "age_days",
-                json::string(
-                    &node
-                        .age_days(self.sim.status(&self.log).current_time)
-                        .to_string(),
-                ),
-            ),
-        ])
-        .to_json()
+        let title = path.rsplit('/').next().unwrap_or(path);
+        let age = node
+            .age_days(self.sim.status(&self.log).current_time)
+            .to_string();
+        let mut out = String::with_capacity(128);
+        out.push_str("{\"title\":");
+        push_json_str(&mut out, title);
+        out.push_str(",\"owner\":");
+        push_json_str(&mut out, self.log.str(node.owner));
+        out.push_str(",\"actor\":");
+        push_json_str(&mut out, self.log.str(node.actor));
+        out.push_str(",\"action\":");
+        push_json_str(&mut out, action);
+        out.push_str(",\"target\":");
+        match node.target {
+            Some(id) => push_json_str(&mut out, self.log.str(id)),
+            None => out.push_str("null"),
+        }
+        // Decimal text avoids rounding extreme replay ages in JavaScript.
+        out.push_str(",\"age_days\":");
+        push_json_str(&mut out, &age);
+        out.push('}');
+        out
     }
 
     pub fn status(&self) -> EngineStatus {

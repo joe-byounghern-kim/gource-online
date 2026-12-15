@@ -13,6 +13,12 @@ use crate::engine::{Clock, Engine};
 use crate::parser::ChunkParser;
 use crate::preview::Preview;
 
+/// Install straight-alpha atlas pixels before constructing any renderer.
+#[wasm_bindgen]
+pub fn install_atlas(name: &str, width: u32, height: u32, pixels: Vec<u8>) -> Result<(), JsValue> {
+    gource_render_webgl2::install_atlas(name, width, height, pixels).map_err(JsValue::from)
+}
+
 /// Runs once per realm (page and worker) when the module is initialised.
 #[wasm_bindgen(start)]
 fn start() {
@@ -68,6 +74,7 @@ pub struct GourceApp {
     engine: Engine<WebGl2Backend, PerfClock>,
 }
 
+#[cfg(feature = "record")]
 impl GourceApp {
     /// The engine a recorder forks (`record::wasm`).
     pub(crate) fn engine(&self) -> &Engine<WebGl2Backend, PerfClock> {
@@ -260,6 +267,18 @@ impl GourceApp {
     /// memory benchmarks).
     pub fn memory_bytes(&self) -> f64 {
         crate::engine::memory_bytes() as f64
+    }
+
+    /// Encode the complete event log into a compact batch for the lazy-loaded
+    /// recorder WebAssembly module (`gource-web-record`, REC-119).
+    pub fn export_log_batch(&self) -> Vec<u8> {
+        gource_sources::encode_event_log(self.engine.log())
+    }
+
+    /// Serialise the live settings snapshot, viewport and supplied avatars for
+    /// the lazy-loaded recorder WebAssembly module.
+    pub fn export_record_meta(&self) -> String {
+        crate::snapshot::export_record_meta(&self.engine)
     }
 }
 

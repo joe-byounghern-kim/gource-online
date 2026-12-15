@@ -34,7 +34,7 @@ find "<folder>" -maxdepth 3 -type d \( -name node_modules -prune -o -name .git -
 With git and Node.js 18.18+ run a background task you can stop for each selected repository:
 
 ```
-cd "<repository>" && exec npx -y gource-online@0.2.0-beta.9 --no-open
+cd "<repository>" && exec npx -y gource-online@0.2.0-beta.10 --no-open
 ```
 
 In PowerShell change folder first and omit `cd` and `exec`. Check that `Reading the history of` names
@@ -98,7 +98,7 @@ use a browser that can save there or launch a fresh automation Chrome with
 
 Open the link in the user's browser, using `open`, `xdg-open` or `Start-Process` with a quoted
 argument. Give the name and link. For local playback, keep serving until the user is done or before
-unrelated work. Without a stoppable background task, give `npx -y gource-online@0.2.0-beta.9`
+unrelated work. Without a stoppable background task, give `npx -y gource-online@0.2.0-beta.10`
 to run in the repository. Ctrl+C stops it. Never leave a detached process.
 
 For local links append percent-encoded options to the fragment. For playback aim for a minute
@@ -115,7 +115,7 @@ machine. For video, use a browser there and the user's authorized file download.
 say so. For viewing only, if the user wants a file, use a private folder:
 
 ```
-cd "<repository>" && npx -y gource-online@0.2.0-beta.9 --output "$(mktemp -d)/history.gitlog"
+cd "<repository>" && npx -y gource-online@0.2.0-beta.10 --output "$(mktemp -d)/history.gitlog"
 ```
 
 `--output` writes history only. Give the path for local transfer and drag-and-drop in

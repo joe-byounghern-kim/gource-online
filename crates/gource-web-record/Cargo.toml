@@ -1,0 +1,29 @@
+[package]
+name = "gource-web-record"
+description = "Lazy-loaded WebAssembly recording module (GourceRecorder, RecordPlanner, Mp4Muxer)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+gource-core = { workspace = true }
+gource-render-webgl2 = { workspace = true }
+gource-web = { path = "../gource-web", default-features = false, features = ["record"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = { workspace = true }
+js-sys = { workspace = true }
+web-sys = { workspace = true, features = [
+    "Document",
+    "Element",
+    "HtmlCanvasElement",
+    "Performance",
+    "Window",
+    "console",
+] }

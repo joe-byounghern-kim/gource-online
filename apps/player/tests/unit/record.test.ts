@@ -13,15 +13,22 @@ import { parseWasmError } from '../../src/errors';
 import { RECORD_OPTION_DEFS, REMEMBERED, fileStem, onOff, parseRecordParams, repoCardName, sanitiseStem } from '../../src/record/options';
 import { MemorySink, decodePatches, sinkError } from '../../src/record/sink';
 
-const WASM_JS = fileURLToPath(new URL('../../../../packages/viewer/src/wasm/gource_web.js', import.meta.url));
-const WASM_BIN = fileURLToPath(new URL('../../../../packages/viewer/src/wasm/gource_web_bg.wasm', import.meta.url));
+const PLAYBACK_WASM_JS = fileURLToPath(new URL('../../../../packages/viewer/src/wasm/gource_web.js', import.meta.url));
+const RECORD_WASM_JS = fileURLToPath(new URL('../../../../packages/viewer/src/wasm-record/gource_web_record.js', import.meta.url));
+const RECORD_WASM_BIN = fileURLToPath(new URL('../../../../packages/viewer/src/wasm-record/gource_web_record_bg.wasm', import.meta.url));
 
-test('T-11: RECORD_OPTION_DEFS agrees with the Rust table (record_option_defs)', async () => {
-  test.skip(!existsSync(WASM_JS), 'needs scripts/build-web.sh');
-  const mod = (await import(WASM_JS)) as { initSync(o: { module: Uint8Array }): unknown; record_option_defs(): string };
-  mod.initSync({ module: readFileSync(WASM_BIN) });
+test('T-11: RECORD_OPTION_DEFS agrees with the Rust table (record_option_defs) and playback wasm omits recorder exports', async () => {
+  test.skip(!existsSync(RECORD_WASM_JS), 'needs scripts/build-web.sh');
+  const mod = (await import(RECORD_WASM_JS)) as { initSync(o: { module: Uint8Array }): unknown; record_option_defs(): string };
+  mod.initSync({ module: readFileSync(RECORD_WASM_BIN) });
   const rust = JSON.parse(mod.record_option_defs()) as Array<{ name: string; default: string; choices: string[]; range: [number, number] | null; special: string[] }>;
   expect(RECORD_OPTION_DEFS.map((d) => ({ name: d.name, default: d.default, choices: [...d.choices], range: d.range ? [...d.range] : null, special: [...d.special] }))).toEqual(rust);
+  if (existsSync(PLAYBACK_WASM_JS)) {
+    const playback = (await import(PLAYBACK_WASM_JS)) as Record<string, unknown>;
+    expect(playback.GourceRecorder).toBeUndefined();
+    expect(playback.Mp4Muxer).toBeUndefined();
+    expect(playback.RecordPlanner).toBeUndefined();
+  }
 });
 
 test('record URL parameters: record=1 and record-* only', () => {

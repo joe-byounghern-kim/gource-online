@@ -72,8 +72,41 @@ const HIDE_LABELS: Record<string, string> = {
 /** Hide elements the recording never shows anyway (REC-11). */
 const NOT_OFFERED = new Set(['mouse', 'progress']);
 
+/** Options that can change the WebCodecs encoder support ladder (REC-13, REC-52). */
+const LADDER_KEYS = new Set(['record-viewport', 'record-framerate', 'record-quality', 'record-bitrate', 'record-hardware']);
+
 /** Style options (#183) the dialog has a field for. */
 const STYLE_FIELDS = new Set(['seconds-per-day', 'time-scale', 'auto-skip-seconds', 'key', 'hide']);
+
+/**
+ * Reusable keys stored in browser setups (`localStorage['gource.record.presets']`).
+ * Strictly allowlisted so run-specific options (repository title, dates, positions,
+ * user/file filters, output file name, card name, history completeness) never persist.
+ */
+const REUSABLE_PRESET_KEYS = new Set<string>([
+  'seconds-per-day',
+  'time-scale',
+  'auto-skip-seconds',
+  'hide',
+  'key',
+  'agent-key',
+  'loop',
+  'record-framerate',
+  'record-viewport',
+  'record-quality',
+  'record-tail-seconds',
+  'record-max-seconds',
+  'record-metadata',
+  'record-hardware',
+  'record-bitrate',
+  'record-keyframe-seconds',
+  'record-layout',
+  'record-branding',
+  'record-title-card',
+  'record-ui-scale',
+  'record-format',
+  ...STYLE_OPTIONS,
+]);
 
 const WARNINGS: Record<string, string> = {
   long_render: 'The video can be over an hour long; rendering it can take about as long.',
@@ -105,11 +138,45 @@ type Screen = 'config' | 'confirm' | 'progress' | 'done' | 'failed' | 'cancelled
 type Range = 'all' | 'current' | 'dates';
 type Ends = 'tail' | 'until-left' | 'loop';
 
-/** Video lengths offered, in seconds. */
-const LENGTHS = ['15', '30', '60', '90'] as const;
+/** Video lengths offered by quick formats, in seconds. */
+const QUICK_LENGTHS = ['15', '30'] as const;
 const MAX_LENGTH = 14_400;
-/** What sets the speed: the live view's, a length (`custom`: the form's own), or the speed fields themselves. */
-type Length = 'screen' | (typeof LENGTHS)[number] | 'custom' | 'speed';
+/** What sets the speed: the live view's, a quick format's length, a custom length, or the speed fields themselves. */
+type Length = 'screen' | (typeof QUICK_LENGTHS)[number] | 'custom' | 'speed';
+
+interface QuickFormat {
+  id: 'match' | 'quick' | 'vertical';
+  label: string;
+  meta: string;
+  icon: 'landscape' | 'portrait';
+  length: Length;
+  size: string;
+  fps: string;
+}
+
+/** Single-row quick formats built strictly on real product defaults and option combinations. */
+const QUICK_FORMATS: readonly QuickFormat[] = [
+  { id: 'match', label: 'Match my view', meta: 'Screen · 16:9', icon: 'landscape', length: 'screen', size: '1920x1080', fps: '60' },
+  { id: 'quick', label: 'Quick share', meta: '30 s · 16:9', icon: 'landscape', length: '30', size: '1920x1080', fps: '30' },
+  { id: 'vertical', label: 'Vertical clip', meta: '15 s · 9:16', icon: 'portrait', length: '15', size: '1080x1920', fps: '30' },
+];
+
+function normalizeLength(raw: string | undefined, size: string, fps: string): { length: Length; seconds: string } {
+  if (raw === undefined || raw === 'screen') return { length: 'screen', seconds: '30' };
+  if (raw === '30' && size === '1920x1080' && fps === '30') return { length: '30', seconds: '30' };
+  if (raw === '15' && size === '1080x1920' && fps === '30') return { length: '15', seconds: '15' };
+  return { length: 'custom', seconds: raw };
+}
+
+function aspectSummary(width: number, height: number): { label: string; shape: 'shape-landscape' | 'shape-portrait' | 'shape-square' | 'shape-custom' } {
+  if (width <= 0 || height <= 0) return { label: '16:9', shape: 'shape-landscape' };
+  const ratio = width / height;
+  if (Math.abs(ratio - 16 / 9) < 0.04) return { label: '16:9', shape: 'shape-landscape' };
+  if (Math.abs(ratio - 9 / 16) < 0.04) return { label: '9:16', shape: 'shape-portrait' };
+  if (Math.abs(ratio - 1) < 0.04) return { label: '1:1', shape: 'shape-square' };
+  if (height > width) return { label: `${width}:${height}`, shape: 'shape-portrait' };
+  return { label: `${width}:${height}`, shape: 'shape-custom' };
+}
 
 /** Everything the configuration screen edits. */
 interface Form {
@@ -191,11 +258,15 @@ export class RecordDialog {
   private exact: { json: string; result: PlannerResult } | null = null;
   private dryRunToken = 0;
   private previewToken = 0;
+  private startToken = 0;
+  private starting = false;
   private planTimer: number | undefined;
   private previewTimer: number | undefined;
   /** Options that came from the URL or a recipe and were not typed (REC-124). */
   private supplied = new Set<string>();
   private confirmed = false;
+  /** Exact plan + resolved encoder candidate authorized by the last Confirm click. */
+  private confirmedKey = '';
   private screen: Screen = 'config';
   private recording: Recording | null = null;
   private progressEls: Record<string, HTMLElement> = {};
@@ -215,6 +286,11 @@ export class RecordDialog {
   private sourceConfirmed = false;
   private recipeNote = '';
   private finishedBlob: Blob | null = null;
+  /** Progressive disclosure states kept across in-dialog redraws and reset on fresh open. */
+  private rangeExpanded = false;
+  private openMore = false;
+  private openReuse = false;
+  private openDetails = false;
   /** The header's state mark: what the dialog's title says, in colour and shape, so an ending is not read as a recording. */
   private readonly stateEl: HTMLElement;
 
@@ -316,14 +392,28 @@ export class RecordDialog {
     this.chosenStyle = '';
     this.chosenPreset = '';
     this.currentView = true;
+    this.rangeExpanded = false;
+    this.openMore = false;
+    this.openReuse = false;
+    this.openDetails = false;
+    this.recipeNote = '';
+    this.planJson = '';
     this.exact = null;
     this.confirmed = false;
+    this.confirmedKey = '';
+    this.choice = null;
+    this.choicePromise = null;
+    this.choiceKey = '';
+    this.choiceDone = false;
+    this.sourceConfirmed = false;
+    this.startToken++;
+    this.starting = false;
     this.result = null;
     this.runError = null;
     this.el.hidden = false;
     this.showConfig();
     this.panel.focus();
-    this.schedulePlan(0);
+    this.schedulePlan(0, true);
   }
 
   focusProgress(): void {
@@ -352,6 +442,15 @@ export class RecordDialog {
 
   close(): void {
     if (this.recording) return;
+    this.startToken++;
+    this.starting = false;
+    this.confirmed = false;
+    this.confirmedKey = '';
+    this.choice = null;
+    this.choicePromise = null;
+    this.choiceKey = '';
+    this.choiceDone = false;
+    this.sourceConfirmed = false;
     this.dryRunToken++;
     this.previewToken++;
     window.clearTimeout(this.planTimer);
@@ -371,6 +470,9 @@ export class RecordDialog {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.startToken++;
+    this.starting = false;
+    this.sourceConfirmed = false;
     if (this.recording) {
       this.recording.requestStop('discard');
       void this.recording.discard();
@@ -535,14 +637,16 @@ export class RecordDialog {
     const stop = this.live_('stop-date');
     const liveTitle = this.live_('title');
     const hidden = new Set(this.live_('hide').split(',').filter((s) => s !== '' && !NOT_OFFERED.has(s)));
+    const fps = rec('record-framerate');
+    const normalized = normalizeLength(length, size, fps);
     return {
       download,
       size,
       custom: size === 'custom' ? viewport : '',
-      fps: rec('record-framerate'),
+      fps,
       quality: rec('record-quality'),
-      length: length === undefined ? 'screen' : LENGTHS.find((s) => s === length) ?? 'custom',
-      seconds: length ?? '120',
+      length: normalized.length,
+      seconds: normalized.seconds,
       ...this.liveSpeed(),
       range: start || stop ? 'dates' : 'all',
       startDate: start,
@@ -660,38 +764,194 @@ export class RecordDialog {
 
   // --- configuration screen ---
 
+  private matchedFormatId(): QuickFormat['id'] | '' {
+    const f = this.form;
+    for (const fmt of QUICK_FORMATS) {
+      const sameLength =
+        (fmt.length === 'screen' && f.length === 'screen') ||
+        (fmt.length === '30' && (f.length === '30' || (f.length === 'custom' && f.seconds.trim() === '30'))) ||
+        (fmt.length === '15' && (f.length === '15' || (f.length === 'custom' && f.seconds.trim() === '15')));
+      if (sameLength && f.size === fmt.size && f.fps === fmt.fps) return fmt.id;
+    }
+    return '';
+  }
+
+  private styleDisplayLabel(): string {
+    if (this.currentView) return 'Current view';
+    if (this.chosenStyle === 'default') return 'Default';
+    const found = STYLE_PRESETS.find((p) => p.id === this.chosenStyle);
+    if (found) return found.label;
+    if (this.chosenPreset) return this.chosenPreset;
+    return 'Custom look';
+  }
+
+  private rangeDisplayLabel(): string {
+    const f = this.form;
+    if (f.range === 'current') return 'From current position';
+    if (f.range === 'dates') {
+      const a = f.startDate.trim();
+      const b = f.stopDate.trim();
+      return a || b ? `Dates (${a || 'start'} to ${b || 'end'})` : 'Dates';
+    }
+    return 'Whole history';
+  }
+
+  private cardsSummaryLabel(): string {
+    const f = this.form;
+    if (f.branding && f.titleCard) return 'Title & end cards on';
+    if (f.branding) return 'End card on';
+    if (f.titleCard) return 'Title card on';
+    return 'No cards';
+  }
+
+  private previewDimensions(): { width: number; height: number } {
+    const p = this.plan;
+    if (p && p.width > 0 && p.height > 0) return { width: p.width, height: p.height };
+    const vp = this.viewport();
+    const m = /^(\d+)x(\d+)$/.exec(vp);
+    if (m) return { width: Number(m[1]), height: Number(m[2]) };
+    const s = this.host.status();
+    if (s?.width && s?.height) return { width: s.width - (s.width % 2), height: s.height - (s.height % 2) };
+    return { width: 1920, height: 1080 };
+  }
+
+  private syncPreviewShape(): void {
+    const canvas = this.preview;
+    if (!canvas) return;
+    const { width, height } = this.previewDimensions();
+    const { shape } = aspectSummary(width, height);
+    canvas.classList.remove('shape-landscape', 'shape-portrait', 'shape-square', 'shape-custom');
+    canvas.classList.add(shape);
+  }
+
+  private syncFormatButtons(): void {
+    const active = this.matchedFormatId();
+    for (const btn of this.body.querySelectorAll<HTMLButtonElement>('[data-format]')) {
+      btn.setAttribute('aria-pressed', String(btn.dataset.format === active));
+    }
+  }
+
+  private syncSummaryLines(): void {
+    const { width: reqW, height: reqH } = this.previewDimensions();
+    const cand = this.resolvedChoice(this.plan)?.candidate;
+    const downgraded = cand !== undefined && (cand.width !== reqW || cand.height !== reqH);
+    const width = cand?.width ?? reqW;
+    const height = cand?.height ?? reqH;
+    const { label: aspect } = aspectSummary(width, height);
+    const fps = this.plan?.fps ?? (Number(this.form.fps) || 60);
+    const q = this.form.quality;
+    const qLabel = q ? q[0]!.toUpperCase() + q.slice(1) : 'High';
+    const subline = this.body.querySelector<HTMLElement>('.rec-summary-subline');
+    if (subline) {
+      subline.textContent = downgraded
+        ? `${width}x${height} (${aspect}; reduced from ${reqW}x${reqH}) · ${fps} fps · ${qLabel}`
+        : `${width}x${height} (${aspect}) · ${fps} fps · ${qLabel}`;
+    }
+    const muted = this.body.querySelector<HTMLElement>('.rec-summary-muted');
+    if (muted) muted.textContent = `${this.styleDisplayLabel()} · ${this.cardsSummaryLabel()}`;
+    const moreVal = this.body.querySelector<HTMLElement>('.rec-fold-more .rec-fold-value');
+    if (moreVal) moreVal.textContent = `${width}x${height} · ${fps} fps · ${this.styleDisplayLabel()}`;
+  }
+
+  /** Applies one of the three quick formats while preserving Range, browser-download choice and overlays. */
+  private applyQuickFormat(fmt: QuickFormat): void {
+    const f = this.form;
+    f.length = fmt.length;
+    if (fmt.length === '30' || fmt.length === '15') f.seconds = fmt.length;
+    if (fmt.length === 'screen') {
+      Object.assign(f, this.liveSpeed());
+      this.showSpeed();
+    }
+    f.size = fmt.size;
+    f.fps = fmt.fps;
+    for (const k of ['record-viewport', 'record-framerate', 'seconds-per-day', LENGTH_KEY]) this.supplied.delete(k);
+    // Sync DOM radio controls in-place without destroying focus.
+    const sizeRadio = this.refs[`size:${fmt.size}`] as HTMLInputElement | undefined;
+    if (sizeRadio) sizeRadio.checked = true;
+    const fpsRadio = this.refs[`fps:${fmt.fps}`] as HTMLInputElement | undefined;
+    if (fpsRadio) fpsRadio.checked = true;
+    for (const v of ['screen', 'custom', 'speed'] as const) {
+      const r = this.refs[`length:${v}`] as HTMLInputElement | undefined;
+      if (r) r.checked = f.length === v;
+    }
+    const secInput = this.refs['seconds'] as HTMLInputElement | undefined;
+    if (secInput) secInput.value = f.seconds;
+    this.confirmed = false;
+    this.confirmedKey = '';
+    this.exact = null;
+    this.syncFormatButtons();
+    this.syncVisibility();
+    this.syncPreviewShape();
+    this.syncSummaryLines();
+    this.announce(`Selected ${fmt.label}: ${fmt.size}, ${fmt.fps} fps.`);
+    this.previewImmediate = true;
+    this.flushPlan();
+  }
+
   private showConfig(): void {
     this.screen = 'config';
     this.setHead('Record video', 'record');
     const f = this.form;
     this.refs = {};
-    const changed = (key: string) => {
+    const changed = (key: string, immediate = false) => {
       this.supplied.delete(key);
       if (key === 'seconds-per-day') this.supplied.delete(LENGTH_KEY);
       this.confirmed = false;
+      this.confirmedKey = '';
+      this.syncFormatButtons();
+      this.syncPreviewShape();
+      this.syncSummaryLines();
+      if (immediate && LADDER_KEYS.has(key)) {
+        this.flushPlan();
+        return;
+      }
+      if (LADDER_KEYS.has(key)) {
+        this.choice = null;
+        this.choicePromise = null;
+        this.choiceKey = '';
+        this.choiceDone = false;
+        this.renderPlan();
+      }
       this.schedulePlan(PLAN_DELAY_MS);
     };
-    const radios = <T extends string>(name: string, legend: string, items: Array<{ value: T; label: string; note?: string; disabled?: boolean }>, get: () => T, set: (v: T) => void, key: string) =>
+    /** If a user manually edits size/fps while Quick share or Vertical clip was active, expose that length as Custom length so nothing stays hidden. */
+    const detachQuickLength = () => {
+      if (f.length !== '30' && f.length !== '15') return;
+      if (this.matchedFormatId() !== '') return;
+      f.seconds = f.length;
+      const secInput = this.refs['seconds'] as HTMLInputElement | undefined;
+      if (secInput) secInput.value = f.seconds;
+      this.setLength('custom');
+    };
+    const pillRadios = <T extends string>(
+      name: string,
+      items: Array<{ value: T; label: string; note?: string; disabled?: boolean }>,
+      get: () => T,
+      set: (v: T) => void,
+      key: string,
+      ariaLabel?: string,
+    ) =>
       h(
-        'fieldset.rec-field',
-        {},
-        h('legend', {}, legend),
-        h(
-          'div.rec-choices',
-          {},
-          ...items.map((it) => {
-            const input = h('input', { type: 'radio', name: `rec-${name}`, value: it.value, checked: get() === it.value, disabled: it.disabled === true });
-            input.addEventListener('change', () => {
-              if (!input.checked) return;
-              set(it.value);
-              changed(key);
-              if (name === 'length') this.lengthChosen();
-              if (name === 'size' || name === 'length' || name === 'range' || name === 'ends') this.syncVisibility();
-            });
-            this.refs[`${name}:${it.value}`] = input;
-            return h('label.rec-choice', {}, input, h('span', {}, it.label), it.note ? h('small', {}, it.note) : null);
-          }),
-        ),
+        'div.rec-pill-list',
+        ariaLabel ? { role: 'group', 'aria-label': ariaLabel } : {},
+        ...items.map((it) => {
+          const input = h('input', { type: 'radio', name: `rec-${name}`, value: it.value, checked: get() === it.value, disabled: it.disabled === true });
+          input.addEventListener('change', () => {
+            if (!input.checked) return;
+            if (name === 'length' && it.value === 'custom' && (f.length === '30' || f.length === '15')) {
+              f.seconds = f.length;
+              const secInput = this.refs['seconds'] as HTMLInputElement | undefined;
+              if (secInput) secInput.value = f.seconds;
+            }
+            set(it.value);
+            if (name === 'size' || name === 'fps') detachQuickLength();
+            if (name === 'length') this.lengthChosen();
+            if (name === 'size' || name === 'length' || name === 'range' || name === 'ends') this.syncVisibility();
+            changed(key, true);
+          });
+          this.refs[`${name}:${it.value}`] = input;
+          return h('label.rec-pill-radio', {}, input, h('span', {}, it.label), it.note ? h('small', {}, it.note) : null);
+        }),
       );
     const text = (key: keyof Form & string, label: string, attrs: Record<string, string | number | boolean> = {}, optKey: string = key) => {
       const id = `rec-in-${key}`;
@@ -700,57 +960,54 @@ export class RecordDialog {
         (f as unknown as Record<string, string>)[key] = input.value;
         // A speed typed is a speed of one's own; the other two also go with a length.
         if (key === 'spd' || ((key === 'timeScale' || key === 'autoSkip') && f.length === 'screen')) this.setLength('speed');
+        if (key === 'custom') detachQuickLength();
         changed(optKey);
       });
       this.refs[key] = input;
       return h('label.rec-inline', { for: id }, h('span', {}, label), input);
     };
 
-    const match = this.matchLabel();
-    const sizeField = radios(
-      'size',
-      'Size',
-      [
-        { value: 'match', label: 'Match window', note: match },
-        ...SIZE_PRESETS.map((p) => ({ value: p.value, label: p.label, note: p.note })),
-        { value: 'custom', label: 'Custom' },
-      ],
-      () => f.size,
-      (v) => (f.size = v),
-      'record-viewport',
+    // --- 1. Preview + Estimate hero (fixed stage height -> 0px jump) ---
+    this.preview = h('canvas.rec-preview', { width: 320, height: 180, 'aria-label': 'Preview of the recording' });
+    const previewStage = h('div.rec-preview-stage', {}, this.preview, h('span.rec-preview-state', {}));
+    const summary = h(
+      'div.rec-summary',
+      {},
+      h('p.rec-estimate', { 'aria-live': 'polite' }),
+      h('p.rec-summary-subline', {}),
+      h('p.rec-summary-muted', {}),
+      h('button.btn.btn-small.rec-widen', { type: 'button', hidden: true, onclick: () => this.useEntireHistory() }, 'Use entire history'),
+      h('p.rec-dry-state', {}),
+      h('p.rec-encoder-notice', { hidden: true }),
+      h('ul.rec-warnings', {}),
     );
-    const customInput = text('custom', 'Width x height', { placeholder: '1600x900', 'aria-describedby': 'rec-err-viewport' }, 'record-viewport');
-    customInput.classList.add('rec-custom');
-    sizeField.append(customInput, h('p.rec-error#rec-err-viewport', { 'data-for': 'record-viewport' }));
-    sizeField.append(h('p.rec-note', {}, 'Camera: automatic. Your zoom and rotation are not recorded.'));
+    const hero = h('div.rec-hero', {}, previewStage, summary);
 
-    const fpsField = radios(
-      'fps',
-      'Frame rate',
-      FRAME_RATES.map((v) => ({ value: v, label: `${v} fps` })),
-      () => f.fps,
-      (v) => (f.fps = v),
-      'record-framerate',
-    );
-    const qualityField = radios(
-      'quality',
-      'Quality',
-      [
-        { value: 'standard', label: 'Standard' },
-        { value: 'high', label: 'High' },
-        { value: 'max', label: 'Max' },
-      ],
-      () => f.quality,
-      (v) => (f.quality = v),
-      'record-quality',
+    // --- 2. Single-row Quick Format buttons ---
+    const activeFmt = this.matchedFormatId();
+    const formatRow = h(
+      'div.rec-format-row',
+      { role: 'group', 'aria-label': 'Quick video format' },
+      ...QUICK_FORMATS.map((fmt) =>
+        h(
+          'button.rec-format-btn',
+          {
+            type: 'button',
+            'data-format': fmt.id,
+            'aria-pressed': String(activeFmt === fmt.id),
+            onclick: () => this.applyQuickFormat(fmt),
+          },
+          h('span.rec-format-top', {}, aspectIcon(fmt.icon), h('span.rec-format-name', {}, fmt.label)),
+          h('span.rec-format-meta', {}, fmt.meta),
+        ),
+      ),
     );
 
-    const lengthField = radios<Length>(
+    // --- 3. Compact Length fieldset (no duplicate duration shortcuts) ---
+    const lengthChoices = pillRadios<Length>(
       'length',
-      'Length',
       [
         { value: 'screen', label: 'Same as on screen' },
-        ...LENGTHS.map((v) => ({ value: v, label: `${v} seconds` })),
         { value: 'custom', label: 'Custom length' },
         { value: 'speed', label: 'Custom speed' },
       ],
@@ -760,43 +1017,174 @@ export class RecordDialog {
     );
     const seconds = text('seconds', 'Seconds', { inputmode: 'decimal' }, 'seconds-per-day');
     seconds.classList.add('rec-seconds');
-    lengthField.append(
+    const speedDetails = h(
+      'details.rec-speed',
+      { open: f.length === 'speed', hidden: f.length !== 'custom' && f.length !== 'speed' },
+      h('summary', {}, 'Speed'),
+      h(
+        'div.rec-row',
+        {},
+        text('spd', 'Seconds per day', { inputmode: 'decimal' }, 'seconds-per-day'),
+        text('timeScale', 'Time scale', { inputmode: 'decimal' }, 'time-scale'),
+        text('autoSkip', 'Auto-skip after (s)', { inputmode: 'decimal' }, 'auto-skip-seconds'),
+      ),
+    );
+    const lengthField = h(
+      'fieldset.rec-card-box.rec-length-box',
+      {},
+      h('legend', {}, 'Length'),
+      lengthChoices,
       seconds,
       h('p.rec-error', { 'data-for': 'length' }),
-      h(
-        'details.rec-speed',
-        { open: f.length === 'speed' },
-        h('summary', {}, 'Speed'),
-        h(
-          'div.rec-row',
-          {},
-          text('spd', 'Seconds per day', { inputmode: 'decimal' }, 'seconds-per-day'),
-          text('timeScale', 'Time scale', { inputmode: 'decimal' }, 'time-scale'),
-          text('autoSkip', 'Auto-skip after (s)', { inputmode: 'decimal' }, 'auto-skip-seconds'),
-        ),
-      ),
+      speedDetails,
       h('p.rec-error', { 'data-for': 'seconds-per-day time-scale auto-skip-seconds' }),
     );
 
+    // --- 4. Compact Range box (Whole history visible; Change… reveals current/dates) ---
     const fraction = this.logFraction();
-    const rangeField = radios(
-      'range',
-      'Range',
-      [
-        { value: 'all', label: 'Whole history' },
-        { value: 'current', label: 'From current position', disabled: !(fraction > 0 && fraction < 1) },
-        { value: 'dates', label: 'Dates' },
-      ],
-      () => f.range,
-      (v) => (f.range = v),
-      'start-date',
+    const showAllRanges = this.rangeExpanded || f.range !== 'all';
+    const rangeRadio = (value: Range, label: string, disabled = false, extraClass?: string) => {
+      const input = h('input', { type: 'radio', name: 'rec-range', value, checked: f.range === value, disabled });
+      input.addEventListener('change', () => {
+        if (!input.checked) return;
+        f.range = value;
+        if (value !== 'all') this.rangeExpanded = true;
+        this.syncVisibility();
+        changed('start-date');
+      });
+      this.refs[`range:${value}`] = input;
+      const lbl = h('label.rec-pill-radio', extraClass ? { class: extraClass } : {}, input, h('span', {}, label));
+      if (extraClass && !showAllRanges) lbl.hidden = true;
+      return lbl;
+    };
+    const changeRangeBtn = h(
+      'button.btn.btn-small.btn-ghost.rec-range-change',
+      {
+        type: 'button',
+        hidden: showAllRanges,
+        onclick: () => {
+          this.rangeExpanded = true;
+          this.syncVisibility();
+          const cur = this.refs['range:current'] as HTMLInputElement | undefined;
+          const dates = this.refs['range:dates'] as HTMLInputElement | undefined;
+          (cur && !cur.disabled ? cur : dates)?.focus();
+        },
+      },
+      'Change…',
     );
-    const dates = h('div.rec-row.rec-dates', {}, text('startDate', 'From', { placeholder: 'YYYY-MM-DD' }, 'start-date'), text('stopDate', 'To', { placeholder: 'YYYY-MM-DD' }, 'stop-date'));
-    rangeField.append(dates, h('p.rec-note.rec-current-note', {}, 'Starts with the files and tree at this position, then plays subsequent changes. Camera: automatic.'), h('p.rec-error', { 'data-for': 'start-date stop-date start-position' }));
+    const datesRow = h('div.rec-row.rec-dates', {}, text('startDate', 'From', { placeholder: 'YYYY-MM-DD' }, 'start-date'), text('stopDate', 'To', { placeholder: 'YYYY-MM-DD' }, 'stop-date'));
+    const rangeBox = h(
+      'div.rec-card-box.rec-range-box',
+      {},
+      h(
+        'div.rec-range-row',
+        {},
+        h(
+          'div.rec-range-left',
+          { role: 'radiogroup', 'aria-label': 'Range' },
+          h('span.rec-range-label', {}, 'Range'),
+          rangeRadio('all', 'Whole history'),
+          rangeRadio('current', 'From current position', !(fraction > 0 && fraction < 1), 'rec-range-extra'),
+          rangeRadio('dates', 'Dates', false, 'rec-range-extra'),
+        ),
+        changeRangeBtn,
+      ),
+      datesRow,
+      h('p.rec-note.rec-current-note', {}, 'Starts with the files and tree at this position, then plays subsequent changes. Camera: automatic.'),
+      h('p.rec-error', { 'data-for': 'start-date stop-date start-position' }),
+    );
 
-    const endsField = radios(
+    // --- 5. Visible browser-download toggle when file picker exists ---
+    let downloadRow: HTMLElement | null = null;
+    if (this.filePicker()) {
+      const downloadInput = h('input', { type: 'checkbox', checked: f.download });
+      downloadInput.addEventListener('change', () => {
+        f.download = downloadInput.checked;
+        this.supplied.delete(DOWNLOAD_KEY);
+        this.confirmed = false;
+        this.syncVisibility();
+        this.renderPlan();
+      });
+      this.refs['download'] = downloadInput;
+      downloadRow = h(
+        'div.rec-download-row',
+        {},
+        h('label.rec-check', {}, downloadInput, h('span', {}, 'Use browser download')),
+        h('p.rec-note.rec-download-note', { hidden: !f.download }, `Builds the video in memory (up to ${formatBytes(BLOB_CAP)}) and downloads it when done.`),
+      );
+    }
+
+    // --- 6. Disclosure 1: Edit video, size & overlays ---
+    const match = this.matchLabel();
+    const sizePills = pillRadios(
+      'size',
+      [
+        { value: 'match', label: 'Match window', note: match },
+        ...SIZE_PRESETS.map((p) => ({ value: p.value, label: p.label, note: p.note })),
+        { value: 'custom', label: 'Custom' },
+      ],
+      () => f.size,
+      (v) => (f.size = v),
+      'record-viewport',
+      'Size',
+    );
+    const customInput = text('custom', 'Width x height', { placeholder: '1600x900', 'aria-describedby': 'rec-err-viewport' }, 'record-viewport');
+    customInput.classList.add('rec-custom');
+
+    const fpsPills = pillRadios(
+      'fps',
+      FRAME_RATES.map((v) => ({ value: v, label: `${v} fps` })),
+      () => f.fps,
+      (v) => (f.fps = v),
+      'record-framerate',
+      'Frame rate',
+    );
+    const qualityPills = pillRadios(
+      'quality',
+      [
+        { value: 'standard', label: 'Standard' },
+        { value: 'high', label: 'High' },
+        { value: 'max', label: 'Max' },
+      ],
+      () => f.quality,
+      (v) => (f.quality = v),
+      'record-quality',
+      'Quality',
+    );
+
+    // Visual style (Look only — clearly separate from browser setups & .recipe.json)
+    const styleChoices: Array<{ value: 'current' | StyleChoice; label: string }> = [
+      { value: 'current', label: 'Current view' },
+      { value: 'default', label: 'Default' },
+      ...STYLE_PRESETS.map((p) => ({ value: p.id as StyleChoice, label: p.label })),
+    ];
+    const currentStyleChoice: 'current' | StyleChoice | '' = this.currentView ? 'current' : this.chosenStyle;
+    const stylePills = h(
+      'div.rec-pill-list',
+      { role: 'group', 'aria-label': 'Visual style' },
+      ...styleChoices.map((s) => {
+        const input = h('input', { type: 'radio', name: 'rec-style', value: s.value, checked: currentStyleChoice === s.value });
+        input.addEventListener('change', () => {
+          if (!input.checked) return;
+          if (s.value === 'current') {
+            this.currentView = true;
+            this.chosenStyle = '';
+            this.chosenPreset = '';
+            this.applyCurrentView();
+          } else {
+            this.currentView = false;
+            this.chosenStyle = s.value;
+            this.chosenPreset = '';
+            this.applyStyle(stylePreset(s.value));
+          }
+        });
+        this.refs[`style:${s.value}`] = input;
+        return h('label.rec-pill-radio', {}, input, h('span', {}, s.label));
+      }),
+    );
+
+    const endsPills = pillRadios(
       'ends',
-      'Ends',
       [
         { value: 'tail', label: 'After the last commit' },
         { value: 'until-left', label: 'Until every user has left (about 12 s after the last commit)' },
@@ -812,10 +1200,7 @@ export class RecordDialog {
         }
       },
       'record-tail-seconds',
-    );
-    endsField.append(
-      h('div.rec-row', {}, text('tail', 'Tail (s)', { inputmode: 'decimal' }, 'record-tail-seconds'), text('max', 'Maximum length (s)', { inputmode: 'decimal', placeholder: 'none' }, 'record-max-seconds')),
-      h('p.rec-error', { 'data-for': 'record-tail-seconds record-max-seconds loop' }),
+      'Ends',
     );
 
     const show = h('div.rec-show');
@@ -834,8 +1219,8 @@ export class RecordDialog {
       input.addEventListener('change', () => {
         f[key] = input.checked;
         if (optKey === 'record-branding' || optKey === 'record-title-card') delete f.invalid[optKey];
-        changed(optKey);
         this.syncVisibility();
+        changed(optKey);
       });
       this.refs[key] = input;
       return h('label.rec-check', {}, input, h('span', {}, label));
@@ -844,63 +1229,113 @@ export class RecordDialog {
     if (this.supportsAgentKey()) show.append(check('agentKey', 'Agent key', 'agent-key'));
     const titleRow = h('div.rec-row', {}, check('titleOn', 'Title', 'title'), text('title', 'Title text', { placeholder: 'No title' }, 'title'));
     // Branding is on by default and anyone can turn it off: it is never a paid feature.
-    const cardsRow = h('div.rec-row.rec-cards', {},
+    const cardsRow = h(
+      'div.rec-row.rec-cards',
+      {},
       check('branding', 'gource.online mark and end card', 'record-branding'),
       check('titleCard', 'Title card', 'record-title-card'),
-      text('cardName', 'Name on cards', { placeholder: 'No name', maxlength: 100 }, 'record-card-name'));
-    const showField = h('fieldset.rec-field', {}, h('legend', {}, 'Show'), show, titleRow, cardsRow, h('p.rec-note', {}, 'The video can contain flashing (beams and bloom); untick Bloom to soften it.'));
-    if (this.live_('ai-filter') && this.live_('ai-filter') !== 'all') showField.append(h('p.rec-note', {}, 'The video will show the AI filter line.'));
-    // A repository is known to be private; a log a page handed over only may be.
-    if (this.host.source.private) showField.append(h('p.rec-warn', {}, this.host.source.kind === 'repo'
-      ? 'The video shows names and paths from a private repository.'
-      : 'This log may come from a private repository: the video shows its names and paths.'));
-
-    // Preview, estimate and encoder.
-    this.preview = h('canvas.rec-preview', { width: 320, height: 180, 'aria-label': 'Preview of the recording' });
-    const previewBox = h(
-      'div.rec-preview-box',
+      text('cardName', 'Name on cards', { placeholder: 'No name', maxlength: 100 }, 'record-card-name'),
+    );
+    const frameActions = h(
+      'div.rec-row.rec-frame-actions',
       {},
-      this.preview,
       h('button.btn.btn-small', { type: 'button', onclick: () => this.schedulePreview(0) }, 'Refresh preview'),
-      h('span.rec-preview-state', {}),
-    );
-    const summary = h(
-      'div.rec-summary',
-      {},
-      h('p.rec-estimate', { 'aria-live': 'polite' }),
-      h('button.btn.btn-small.rec-widen', { type: 'button', hidden: true, onclick: () => this.useEntireHistory() }, 'Use entire history'),
-      h('div.rec-dry', {}, h('button.btn.btn-small.rec-dry-btn', { type: 'button', onclick: () => void this.dryRun() }, 'Calculate exact length'), h('span.rec-dry-state', {})),
-      h('p.rec-encoder', {}),
-      h('ul.rec-warnings', {}),
+      h('button.btn.btn-small.rec-still', { type: 'button', onclick: () => void this.saveStill() }, 'Save frame as PNG'),
     );
 
+    const moreFold = h(
+      'details.rec-fold.rec-fold-more',
+      { open: this.openMore },
+      h(
+        'summary',
+        {},
+        h('span.rec-fold-left', {}, icon('sliders'), 'Edit video, size & overlays'),
+        h('span.rec-fold-value', {}),
+      ),
+      h(
+        'div.rec-fold-body',
+        {},
+        h(
+          'div.rec-fold-section',
+          {},
+          h('p.rec-fold-subhead', {}, 'Size'),
+          sizePills,
+          customInput,
+          h('p.rec-error#rec-err-viewport', { 'data-for': 'record-viewport' }),
+          h('p.rec-note', {}, 'Camera: automatic. Your zoom and rotation are not recorded.'),
+        ),
+        h(
+          'div.rec-fold-section',
+          {},
+          h('p.rec-fold-subhead', {}, 'Frame rate & quality'),
+          fpsPills,
+          h('div.rec-sub-gap', {}, qualityPills),
+        ),
+        h(
+          'div.rec-fold-section',
+          {},
+          h('p.rec-fold-subhead', {}, 'Visual style ', h('span.rec-mark', {}, 'Look only · keeps size & length')),
+          stylePills,
+        ),
+        h(
+          'div.rec-fold-section',
+          {},
+          h('p.rec-fold-subhead', {}, 'Ends'),
+          endsPills,
+          h('div.rec-row', {}, text('tail', 'Tail (s)', { inputmode: 'decimal' }, 'record-tail-seconds'), text('max', 'Maximum length (s)', { inputmode: 'decimal', placeholder: 'none' }, 'record-max-seconds')),
+          h('p.rec-error', { 'data-for': 'record-tail-seconds record-max-seconds loop' }),
+        ),
+        h(
+          'div.rec-fold-section',
+          {},
+          h('p.rec-fold-subhead', {}, 'Show & overlays'),
+          show,
+          titleRow,
+          cardsRow,
+          h('p.rec-note', {}, 'The video can contain flashing (beams and bloom); untick Bloom to soften it.'),
+          this.live_('ai-filter') && this.live_('ai-filter') !== 'all' ? h('p.rec-note', {}, 'The video will show the AI filter line.') : null,
+          frameActions,
+        ),
+      ),
+    );
+    moreFold.addEventListener('toggle', () => (this.openMore = moreFold.open));
+
+    // --- 7. Disclosure 2: Reusable setups & recipe files ---
+    const reuseFold = this.reuseFoldBox();
+
+    // --- 8. Disclosure 3: Details (exact summary text "Details") ---
     const details = this.detailsBox();
-    const presets = this.presetsBox();
-    if (this.filePicker()) {
-      const download = h('input', { type: 'checkbox', checked: f.download });
-      download.addEventListener('change', () => {
-        f.download = download.checked;
-        this.supplied.delete(DOWNLOAD_KEY);
-        this.confirmed = false;
-        this.renderPlan();
-      });
-      summary.append(h('label.rec-check', {}, download, h('span', {}, 'Use browser download')));
-    }
+
+    // A repository is known to be private; a log a page handed over only may be.
+    const privateWarn = this.host.source.private
+      ? h('p.rec-warn.rec-private-warn', {}, this.host.source.kind === 'repo'
+          ? 'The video shows names and paths from a private repository.'
+          : 'This log may come from a private repository: the video shows its names and paths.')
+      : null;
 
     this.body.replaceChildren(...kids(
-      h('div.rec-top', {}, previewBox, summary),
-      h('div.rec-grid', {}, lengthField, sizeField, h('div.rec-col', {}, fpsField, qualityField), rangeField, endsField, showField),
+      hero,
+      formatRow,
+      lengthField,
+      rangeBox,
+      downloadRow,
+      moreFold,
+      reuseFold,
       details,
-      presets,
-      this.recipeNote ? h('p.rec-note', {}, this.recipeNote) : null,
+      privateWarn,
+      this.recipeNote ? h('p.rec-note.rec-recipe-note', {}, this.recipeNote) : null,
       this.supplied.size > 0 ? h('p.rec-warn.rec-supplied', {}, 'Some recording options came from the link or a recipe; you will be asked to confirm them.') : null,
     ));
 
-    const still = h('button.btn.rec-still', { type: 'button', onclick: () => this.saveStill() }, 'Save frame as PNG');
     const recordBtn = h('button.btn.btn-primary.rec-start', { type: 'button', onclick: () => this.recordClicked() }, recordIcon(), 'Record…');
-    this.foot.replaceChildren(...kids(still, h('span.rec-spacer'), h('button.btn', { type: 'button', onclick: () => this.close() }, 'Cancel'), recordBtn));
+    this.foot.replaceChildren(...kids(h('span.rec-spacer'), h('button.btn', { type: 'button', onclick: () => this.close() }, 'Cancel'), recordBtn));
     this.syncVisibility();
+    this.syncPreviewShape();
+    this.syncSummaryLines();
     this.renderPlan();
+    if (this.plan && !this.plan.estimate.empty && this.planJson !== '') {
+      this.schedulePreview(0);
+    }
   }
 
   private matchLabel(): string {
@@ -927,6 +1362,7 @@ export class RecordDialog {
     this.form.length = length;
     const radio = this.refs[`length:${length}`] as HTMLInputElement | undefined;
     if (radio) radio.checked = true;
+    this.syncFormatButtons();
     this.syncVisibility();
   }
 
@@ -943,10 +1379,21 @@ export class RecordDialog {
     if (custom) custom.hidden = f.size !== 'custom';
     const seconds = q('.rec-seconds');
     if (seconds) seconds.hidden = f.length !== 'custom';
+    const speed = this.body.querySelector<HTMLDetailsElement>('.rec-speed');
+    if (speed) {
+      speed.hidden = f.length !== 'custom' && f.length !== 'speed';
+      if (f.length === 'speed') speed.open = true;
+    }
+    const showAllRanges = this.rangeExpanded || f.range !== 'all';
+    for (const extra of this.body.querySelectorAll<HTMLElement>('.rec-range-extra')) extra.hidden = !showAllRanges;
+    const changeRange = q('.rec-range-change');
+    if (changeRange) changeRange.hidden = showAllRanges;
     const dates = q('.rec-dates');
     if (dates) dates.hidden = f.range !== 'dates';
     const note = q('.rec-current-note');
     if (note) note.hidden = f.range !== 'current';
+    const dlNote = q('.rec-download-note');
+    if (dlNote) dlNote.hidden = !f.download;
     const tail = this.refs['tail'] as HTMLInputElement | undefined;
     if (tail) tail.disabled = f.ends !== 'tail';
     const title = this.refs['title'] as HTMLInputElement | undefined;
@@ -963,7 +1410,10 @@ export class RecordDialog {
       sel.addEventListener('change', () => {
         f[key] = sel.value;
         this.supplied.delete(optKey);
-        this.schedulePlan(PLAN_DELAY_MS);
+        this.confirmed = false;
+        this.confirmedKey = '';
+        if (LADDER_KEYS.has(optKey)) this.flushPlan();
+        else this.schedulePlan(PLAN_DELAY_MS);
       });
       this.refs[key] = sel;
       return h('label.rec-inline', { for: id }, h('span', {}, label), sel);
@@ -974,39 +1424,57 @@ export class RecordDialog {
       el.addEventListener('input', () => {
         f[key] = el.value;
         this.supplied.delete(optKey);
+        this.confirmed = false;
+        this.confirmedKey = '';
+        if (LADDER_KEYS.has(optKey)) {
+          this.choice = null;
+          this.choicePromise = null;
+          this.choiceKey = '';
+          this.choiceDone = false;
+          this.renderPlan();
+        }
         this.schedulePlan(PLAN_DELAY_MS);
       });
       this.refs[key] = el;
       return h('label.rec-inline', { for: id }, h('span', {}, label), el);
     };
-    return h(
-      'details.rec-details',
-      {},
+    const fold = h(
+      'details.rec-fold.rec-details',
+      { open: this.openDetails },
+      // Keep the summary strictly "Details" (exact match required by fixed agent labels).
       h('summary', {}, 'Details'),
-      h('dl.rec-facts', {}),
       h(
-        'div.rec-row.rec-advanced',
+        'div.rec-fold-body',
         {},
-        select('hardware', 'Encoder preference', 'record-hardware', [
-          ['auto', 'Automatic'],
-          ['prefer-hardware', 'Prefer hardware'],
-          ['prefer-software', 'Prefer software'],
-        ]),
-        input('bitrate', 'Bitrate (Mbps, 0 = quality)', 'record-bitrate', '0'),
-        input('keyframe', 'Keyframe every (s)', 'record-keyframe-seconds', '2'),
-        select('layout', 'MP4 layout', 'record-layout', [
-          ['auto', 'Automatic'],
-          ['fragmented', 'Fragmented'],
-          ['faststart', 'Faststart'],
-        ]),
-        select('metadata', 'Recipe in the file', 'record-metadata', [
-          ['embed', 'Embed'],
-          ['none', 'None'],
-        ]),
-        input('name', 'File name', 'record-name', 'derived'),
+        h('p.rec-encoder', {}),
+        h('div.rec-dry', {}, h('button.btn.btn-small.rec-dry-btn', { type: 'button', onclick: () => void this.dryRun() }, 'Calculate exact length')),
+        h('dl.rec-facts', {}),
+        h(
+          'div.rec-row.rec-advanced',
+          {},
+          select('hardware', 'Encoder preference', 'record-hardware', [
+            ['auto', 'Automatic'],
+            ['prefer-hardware', 'Prefer hardware'],
+            ['prefer-software', 'Prefer software'],
+          ]),
+          input('bitrate', 'Bitrate (Mbps, 0 = quality)', 'record-bitrate', '0'),
+          input('keyframe', 'Keyframe every (s)', 'record-keyframe-seconds', '2'),
+          select('layout', 'MP4 layout', 'record-layout', [
+            ['auto', 'Automatic'],
+            ['fragmented', 'Fragmented'],
+            ['faststart', 'Faststart'],
+          ]),
+          select('metadata', 'Recipe in the file', 'record-metadata', [
+            ['embed', 'Embed'],
+            ['none', 'None'],
+          ]),
+          input('name', 'File name', 'record-name', 'derived'),
+        ),
+        h('p.rec-error', { 'data-for': 'record-hardware record-bitrate record-keyframe-seconds record-layout record-metadata record-name' }),
       ),
-      h('p.rec-error', { 'data-for': 'record-hardware record-bitrate record-keyframe-seconds record-layout record-metadata record-name' }),
     );
+    fold.addEventListener('toggle', () => (this.openDetails = fold.open));
+    return fold;
   }
 
   /** The preset chosen in the list: applying it draws the dialog again, and the list must still show it. */
@@ -1016,38 +1484,26 @@ export class RecordDialog {
   /** Or the live view's look, which the form starts from ("Current view"). None of the three: a deleted preset's. */
   private currentView = true;
 
-  private presetsBox(): HTMLElement {
+  private reuseFoldBox(): HTMLElement {
     const presets = loadPresets();
     if (!presets.has(this.chosenPreset)) this.chosenPreset = '';
-    // The live view's look, the built-in styles, then the viewer's own presets. An entry's data says what it is, so a
-    // saved preset can have any name.
-    const styles = [{ id: 'default' as StyleChoice, label: 'Default' }, ...STYLE_PRESETS.map((p) => ({ id: p.id as StyleChoice, label: p.label }))];
-    const option = (name: string) => h('option', { value: name, selected: this.chosenStyle === '' && name === this.chosenPreset }, name);
-    let saved = presets.size ? h('optgroup', { label: 'Saved presets' }, ...[...presets.keys()].map(option)) : null;
-    const none = !this.currentView && this.chosenStyle === '' && this.chosenPreset === '';
+    const option = (name: string) => h('option', { value: name, selected: name === this.chosenPreset }, name);
     const select = h(
       'select.rec-input',
-      { id: 'rec-presets', 'aria-label': 'Presets' },
-      // What the list shows once the preset the form came from is deleted: the form keeps its values.
-      h('option', { value: '', disabled: true, hidden: true, selected: none }, 'Choose a preset…'),
-      h('option', { value: '', 'data-current': true, selected: this.currentView }, 'Current view'),
-      h('optgroup', { label: 'Built-in styles' }, ...styles.map((s) => h('option', { value: `style:${s.id}`, 'data-style': s.id, selected: s.id === this.chosenStyle }, s.label))),
-      saved,
+      { id: 'rec-presets', 'aria-label': 'Saved browser setups' },
+      h('option', { value: '', disabled: true, hidden: true, selected: this.chosenPreset === '' }, presets.size ? 'Choose a saved setup…' : 'No saved setups yet'),
+      ...[...presets.keys()].map(option),
     );
     const del = h('button.btn.btn-small', { type: 'button', disabled: this.chosenPreset === '' }, 'Delete');
     select.addEventListener('change', () => {
-      const chosen = select.selectedOptions[0];
-      const style = chosen?.dataset.style as StyleChoice | undefined;
-      this.currentView = chosen?.dataset.current !== undefined;
-      this.chosenStyle = style ?? '';
-      this.chosenPreset = style || this.currentView ? '' : chosen?.value ?? '';
-      del.disabled = this.chosenPreset === '';
-      if (style) this.applyStyle(stylePreset(style));
-      else if (this.currentView) this.applyCurrentView();
-      else {
-        const values = presets.get(this.chosenPreset);
-        if (values) this.applyValues(values, false);
-      }
+      const name = select.value;
+      if (!name) return;
+      this.currentView = false;
+      this.chosenStyle = '';
+      this.chosenPreset = name;
+      del.disabled = false;
+      const values = presets.get(name);
+      if (values) this.applyValues(values, false);
     });
     // Writes start from storage, not from the list shown: another tab or a
     // sign-out (F2 clears localStorage, PR-22) may have changed it since.
@@ -1058,8 +1514,8 @@ export class RecordDialog {
       this.chosenPreset = '';
       this.showConfig();
     });
-    const name = h('input.rec-input', { type: 'text', placeholder: 'Preset name', 'aria-label': 'Preset name', autocomplete: 'off' });
-    const save = h('button.btn.btn-small', { type: 'button' }, 'Save preset');
+    const name = h('input.rec-input', { type: 'text', placeholder: 'Setup name', 'aria-label': 'Setup name', autocomplete: 'off' });
+    const save = h('button.btn.btn-small', { type: 'button' }, 'Save browser setup');
     const status = h('span.rec-preset-state', { role: 'status' });
     save.addEventListener('click', () => {
       const n = name.value.trim();
@@ -1072,10 +1528,12 @@ export class RecordDialog {
       const known = presets.has(n);
       stored.set(n, values);
       presets.set(n, values);
-      status.textContent = savePresets(stored) ? `Saved "${n}".` : 'This browser does not allow saving presets.';
-      if (known) return;
-      if (!saved) select.append((saved = h('optgroup', { label: 'Saved presets' })));
-      saved.append(option(n));
+      const ok = savePresets(stored);
+      status.textContent = ok ? `Saved "${n}" in this browser.` : 'This browser does not allow saving setups.';
+      if (!ok) return;
+      const placeholder = select.querySelector('option[disabled]');
+      if (placeholder) placeholder.textContent = 'Choose a saved setup…';
+      if (!known) select.append(option(n));
     });
     const file = h('input', { type: 'file', accept: '.json,application/json', hidden: true });
     file.addEventListener('change', () => {
@@ -1084,21 +1542,45 @@ export class RecordDialog {
       file.value = '';
     });
     const load = h('button.btn.btn-small', { type: 'button', onclick: () => file.click() }, 'Load recipe (.json)…');
-    return h(
-      'div.rec-presets',
-      {},
-      h('div.rec-row', {}, select, del),
-      h('div.rec-row', {}, name, save, status),
-      h('div.rec-row', {}, load, file, h('span.rec-note', {}, 'or drop a recipe file on this dialog')),
+    const fold = h(
+      'details.rec-fold.rec-fold-reuse',
+      { open: this.openReuse },
+      h(
+        'summary',
+        {},
+        h('span.rec-fold-left', {}, layersIcon(), 'Reusable setups & recipe files'),
+        h('span.rec-fold-value', {}, 'Browser setups · .recipe.json'),
+      ),
+      h(
+        'div.rec-fold-body.rec-presets',
+        {},
+        h(
+          'div.rec-fold-section',
+          {},
+          h('p.rec-fold-subhead', {}, 'Saved in this browser ', h('span.rec-mark', {}, 'Reuse on any repo')),
+          h('p.rec-note.rec-tight-note', {}, 'Keeps size, length, quality and look in this browser. Skips repository title and dates.'),
+          h('div.rec-row', {}, select, del),
+          h('div.rec-row', {}, name, save, status),
+        ),
+        h(
+          'div.rec-fold-section',
+          {},
+          h('p.rec-fold-subhead', {}, 'JSON recipe file ', h('span.rec-mark', {}, '.recipe.json only')),
+          h('p.rec-note.rec-tight-note', {}, 'Load or drop a ', h('code', {}, '.recipe.json'), ' file saved after a past video to reproduce every option (', h('code', {}, '.mp4'), ' videos are not imported).'),
+          h('div.rec-row', {}, load, file),
+        ),
+      ),
     );
+    fold.addEventListener('toggle', () => (this.openReuse = fold.open));
+    return fold;
   }
 
-  /** Dialog values a preset keeps (no title and no range: they belong to the run). */
+  /** Dialog values a preset keeps: only reusable look and recording fields, never repository titles, dates or filters. */
   private presetValues(): Record<string, string> {
     const o = this.options();
     const out: Record<string, string> = {};
     for (const [k, v] of Object.entries(o)) {
-      if (['title', 'start-date', 'stop-date', 'start-position', 'record-name', 'record-card-name', 'record-history'].includes(k)) continue;
+      if (!REUSABLE_PRESET_KEYS.has(k)) continue;
       out[k] = v;
     }
     // A speed found for this history is none for another: what it was found for is kept instead.
@@ -1172,10 +1654,10 @@ export class RecordDialog {
           f.spd = this.liveSpeed().spd;
           f.length = 'screen';
           this.speedSet();
-        } else if ((LENGTHS as readonly string[]).includes(v)) f.length = v as Length;
-        else {
-          f.length = 'custom';
-          f.seconds = v;
+        } else {
+          const normalized = normalizeLength(v, f.size, f.fps);
+          f.length = normalized.length;
+          f.seconds = normalized.seconds;
         }
       });
     }
@@ -1316,13 +1798,16 @@ export class RecordDialog {
     this.planJson = '';
     this.showConfig();
     this.refs['range:all']?.focus();
-    this.schedulePlan(0);
+    this.schedulePlan(0, true);
   }
 
   // --- plan, ladder, preview, dry run ---
 
-  private schedulePlan(delay: number): void {
+  private previewImmediate = false;
+
+  private schedulePlan(delay: number, immediatePreview = false): void {
     window.clearTimeout(this.planTimer);
+    if (immediatePreview) this.previewImmediate = true;
     this.planTimer = window.setTimeout(() => this.updatePlan(), delay);
   }
 
@@ -1343,6 +1828,8 @@ export class RecordDialog {
     const json = this.optionsJson();
     if (json === this.planJson && this.plan && !fitError) return;
     this.planJson = json;
+    this.confirmed = false;
+    this.confirmedKey = '';
     this.dryRunToken++;
     if (this.exact && this.exact.json !== json) this.exact = null;
     try {
@@ -1354,10 +1841,14 @@ export class RecordDialog {
       this.planError = parseWasmError(e, 'record_invalid_option');
     }
     if (this.plan && this.exact) this.applyExact();
-    this.renderPlan();
     if (this.plan && !this.plan.estimate.empty) {
       void this.probeLadder(this.plan);
-      this.schedulePreview(PREVIEW_DELAY_MS);
+    }
+    this.renderPlan();
+    if (this.plan && !this.plan.estimate.empty) {
+      const delay = this.previewImmediate ? 0 : PREVIEW_DELAY_MS;
+      this.previewImmediate = false;
+      this.schedulePreview(delay);
     }
   }
 
@@ -1372,19 +1863,36 @@ export class RecordDialog {
     p.estimate.size_upper_bytes = ex.size_upper_bytes;
   }
 
+  private resolvedChoice(plan: RecordPlan | null = this.plan): LadderChoice | null {
+    if (!plan) return null;
+    if (!this.choiceDone || this.choiceKey !== JSON.stringify(plan.ladder)) return null;
+    return this.choice;
+  }
+
+  private isChoicePending(plan: RecordPlan | null = this.plan): boolean {
+    if (!plan) return false;
+    return !this.choiceDone || this.choiceKey !== JSON.stringify(plan.ladder);
+  }
+
+  private authorizedKey(plan: RecordPlan, width: number, height: number): string {
+    return `${this.planJson}|${JSON.stringify(plan.ladder)}|${width}x${height}`;
+  }
+
   private probeLadder(plan: RecordPlan): Promise<LadderChoice | null> {
     const key = JSON.stringify(plan.ladder);
     if (key === this.choiceKey && this.choicePromise) return this.choicePromise;
     this.choiceKey = key;
     this.choice = null;
     this.choiceDone = false;
-    const promise = chooseCandidate(plan.ladder, (c) => this.factory!.isConfigSupported(c));
+    const promise = chooseCandidate(plan.ladder, (c) => this.factory!.isConfigSupported(c)).catch(() => null);
     this.choicePromise = promise;
     void promise.then((choice) => {
       if (this.choicePromise !== promise) return;
       this.choice = choice;
       this.choiceDone = true;
-      this.renderPlan();
+      if (!this.isOpen || this.disposed) return;
+      if (this.screen === 'confirm') this.showConfirm();
+      else this.renderPlan();
     });
     return promise;
   }
@@ -1395,22 +1903,33 @@ export class RecordDialog {
     for (const el of this.body.querySelectorAll<HTMLElement>('.rec-error')) el.textContent = '';
     const est = q('.rec-estimate');
     const enc = q('.rec-encoder');
+    const encNotice = q('.rec-encoder-notice');
     const warn = q('.rec-warnings');
     const start = this.foot.querySelector<HTMLButtonElement>('.rec-start');
     const dryBtn = q('.rec-dry-btn') as HTMLButtonElement | null;
-    const still = this.foot.querySelector<HTMLButtonElement>('.rec-still');
+    const still = this.body.querySelector<HTMLButtonElement>('.rec-still');
     if (!est || !enc || !warn || !start) return;
     warn.replaceChildren(...kids());
+    if (encNotice) {
+      encNotice.hidden = true;
+      encNotice.textContent = '';
+      encNotice.classList.remove('rec-error', 'rec-warn');
+    }
     const p = this.plan;
     const emptyRange = p?.estimate.empty === true || (!p && this.planError?.code === 'record_empty_run');
     const widen = q('.rec-widen');
     if (widen) widen.hidden = !emptyRange;
     let blocked: string | null = null;
+    let startBlocked: string | null = null;
     if (!p) {
       const e = this.planError ?? { code: 'record_invalid_option', text: '' };
       const text = errorText(e);
       const target = emptyRange ? null : this.errorTarget(e.text);
-      if (target) target.textContent = text;
+      if (target) {
+        target.textContent = text;
+        const parentFold = target.closest<HTMLDetailsElement>('details');
+        if (parentFold && !parentFold.open) parentFold.open = true;
+      }
       est.textContent = target ? 'Fix the highlighted field to see the estimate.' : text;
       enc.textContent = '';
       blocked = text;
@@ -1431,12 +1950,28 @@ export class RecordDialog {
       if (c && probed) {
         const cand = c.candidate;
         enc.textContent = `Encoder: ${profileName(cand.codec)}, ${hardwareWords(cand.hardware_acceleration)}, ${cand.width}x${cand.height}`;
-        if (cand.note) enc.append(h('span.rec-note', {}, ` (${cand.note})`));
+        if (cand.note) {
+          enc.append(h('span.rec-note', {}, ` (${cand.note})`));
+          if (encNotice) {
+            encNotice.hidden = false;
+            encNotice.classList.add('rec-warn');
+            encNotice.textContent = `Encoder note: ${cand.note} (${cand.width}x${cand.height}).`;
+          }
+        }
       } else if (probed) {
         enc.textContent = errorText({ code: 'record_no_encoder', text: '' });
         blocked = enc.textContent;
+        if (encNotice) {
+          encNotice.hidden = false;
+          encNotice.classList.add('rec-error');
+          encNotice.textContent = enc.textContent;
+        }
       } else {
         enc.textContent = 'Encoder: checking…';
+        // REC-13: ordinary Record must wait until the supported size and any downgrade note are visible before pressing Record.
+        if (!this.needsConfirm()) {
+          startBlocked = 'Checking which video size this browser can encode…';
+        }
       }
       let target: number | null = null;
       try {
@@ -1454,7 +1989,7 @@ export class RecordDialog {
       if (target !== null && this.form.ends !== 'loop' && !e.clipped && Math.abs((e.duration_s ?? e.about_s) / target - 1) > 0.15) {
         warn.append(h('li', {}, `This history cannot fill ${clock(target)}: the closest is about ${clock(Math.round(e.duration_s ?? e.about_s))}.`));
       }
-      if (!this.canPickFile()) {
+      if (!this.canPickFile() && !this.filePicker()) {
         const minutes = Math.floor((BLOB_CAP * 8) / (p.bitrate_bps * 2.5) / 60);
         warn.append(h('li', {}, `This browser builds the video in memory and downloads it at the end, up to ${formatBytes(BLOB_CAP)} (about ${minutes} minutes at this size).`));
       }
@@ -1463,9 +1998,12 @@ export class RecordDialog {
         dryBtn.classList.toggle('btn-primary', e.upper_s > 600);
       }
     }
-    start.disabled = blocked !== null;
-    start.title = blocked ?? '';
+    start.disabled = blocked !== null || startBlocked !== null;
+    start.title = blocked ?? startBlocked ?? '';
     if (still) still.disabled = blocked !== null;
+    this.syncFormatButtons();
+    this.syncPreviewShape();
+    this.syncSummaryLines();
     this.renderFacts();
   }
 
@@ -1494,7 +2032,7 @@ export class RecordDialog {
       ['Estimated frames', p.estimate.exact && p.estimate.frames !== null ? formatCount(p.estimate.frames) : `about ${formatCount(p.estimate.about_frames)}, up to ${formatCount(p.estimate.upper_frames)}`],
       ['Container', this.canPickFile() ? `MP4, ${p.layout.seekable}` : `MP4, ${p.layout.memory} (in memory)`],
       ['Saved to', this.canPickFile() ? 'a file you choose on this computer' : 'memory, then downloaded'],
-      ['Embedded in the file', this.form.metadata === 'embed' ? 'the recipe (options and plan; no time zone, no names)' : 'nothing'],
+      ['Embedded in the file', this.form.metadata === 'embed' ? 'options and plan metadata (reference only; not imported back as video)' : 'nothing'],
       ['Not recorded', 'camera gestures (zoom, drag, rotate), gravity keys'],
     ];
     dl.replaceChildren(...kids(...rows.flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])));
@@ -1525,6 +2063,9 @@ export class RecordDialog {
 
   private schedulePreview(delay: number): void {
     window.clearTimeout(this.previewTimer);
+    if (this.preview) this.preview.dataset.preview = 'pending';
+    const state = this.body.querySelector('.rec-preview-state');
+    if (state) state.textContent = 'Rendering preview…';
     this.previewTimer = window.setTimeout(() => void this.renderPreview(), delay);
   }
 
@@ -1540,6 +2081,8 @@ export class RecordDialog {
     } catch (e) {
       this.planError = parseWasmError(e, 'internal');
       this.plan = null;
+      if (this.preview) this.preview.dataset.preview = 'error';
+      if (state) state.textContent = '';
       this.renderPlan();
       return;
     }
@@ -1553,14 +2096,18 @@ export class RecordDialog {
       const canvas = this.preview;
       if (canvas && token === this.previewToken) {
         const p = this.plan;
-        const w = 320;
-        const hh = p ? Math.max(1, Math.round((w * p.height) / p.width)) : 180;
+        const scale = p && p.width > 0 && p.height > 0 ? Math.min(320 / p.width, 320 / p.height) : 1;
+        const w = p && p.width > 0 ? Math.max(1, Math.round(p.width * scale)) : 320;
+        const hh = p && p.height > 0 ? Math.max(1, Math.round(p.height * scale)) : 180;
         canvas.width = w;
         canvas.height = hh;
         canvas.getContext('2d')?.drawImage(rec.canvas, 0, 0, w, hh);
+        canvas.dataset.preview = 'ready';
+        this.syncPreviewShape();
       }
       if (state) state.textContent = '';
     } catch (e) {
+      if (this.preview) this.preview.dataset.preview = 'error';
       if (state) state.textContent = `No preview: ${errorText(parseWasmError(e, 'internal'))}`;
     }
   }
@@ -1664,12 +2211,24 @@ export class RecordDialog {
   private recordClicked(): void {
     if (this.screen === 'config') this.flushPlan();
     const p = this.plan;
-    if (!p || p.estimate.empty || this.recording) return;
-    if (this.needsConfirm() && !this.confirmed) {
-      this.showConfirm();
+    if (!p || p.estimate.empty || this.recording || this.starting) return;
+    const resolved = this.resolvedChoice(p);
+    if (this.needsConfirm()) {
+      const expectedKey = resolved ? this.authorizedKey(p, resolved.candidate.width, resolved.candidate.height) : '';
+      if (!this.confirmed || !resolved || this.confirmedKey !== expectedKey) {
+        this.confirmed = false;
+        this.confirmedKey = '';
+        this.showConfirm();
+        return;
+      }
+    } else if (!resolved) {
+      // REC-13: never start an ordinary recording before the supported size is resolved and visible.
+      void this.probeLadder(p);
+      this.renderPlan();
       return;
     }
-    const name = `${fileStem(this.stem(), this.choice?.candidate.width ?? p.width, this.choice?.candidate.height ?? p.height, p.fps, new Date())}.mp4`;
+    const { width, height } = resolved.candidate;
+    const name = `${fileStem(this.stem(), width, height, p.fps, new Date())}.mp4`;
     let picked: Promise<FileHandleLike> | null = null;
     const picker = this.form.download ? undefined : this.filePicker();
     if (picker) {
@@ -1679,7 +2238,7 @@ export class RecordDialog {
         picked = Promise.reject(e);
       }
     }
-    void this.start(name, picked);
+    void this.start(name, picked, width, height);
   }
 
   private showConfirm(): void {
@@ -1687,11 +2246,34 @@ export class RecordDialog {
     this.screen = 'confirm';
     this.setHead('Confirm recording', 'record');
     const o = this.options();
+    if (this.isChoicePending(p)) void this.probeLadder(p);
+    const pending = this.isChoicePending(p);
+    const resolved = this.resolvedChoice(p);
+    const cand = resolved?.candidate;
+    const width = cand?.width ?? p.width;
+    const height = cand?.height ?? p.height;
+    const downgraded = cand !== undefined && (cand.width !== p.width || cand.height !== p.height);
+    const activeFmt = QUICK_FORMATS.find((fmt) => fmt.id === this.matchedFormatId());
+    const { label: aspect } = aspectSummary(width, height);
+    const sizeText = pending
+      ? `${p.width}x${p.height} (${aspect}; checking supported encoder size…)`
+      : downgraded
+        ? `${width}x${height} (${aspect}; reduced from ${p.width}x${p.height}${cand.note ? `, ${cand.note}` : ''})`
+        : `${width}x${height} (${aspect})`;
+    const q = o['record-quality'] || 'high';
+    const qLabel = q[0]!.toUpperCase() + q.slice(1);
+    const aboutConfirm = clock(Math.round(p.estimate.about_s));
+    const upperConfirm = clock(Math.round(p.estimate.upper_s));
+    const lengthConfirm = p.estimate.exact && p.estimate.frames !== null
+      ? `exactly ${clock(p.estimate.frames / p.fps)}`
+      : `about ${aboutConfirm}${upperConfirm === aboutConfirm ? '' : `, up to ${upperConfirm}`}`;
     const rows: Array<[string, string]> = [
-      ['Size', `${p.width}x${p.height}`],
+      ...(activeFmt ? [['Format', activeFmt.label] as [string, string]] : []),
+      ['Size', sizeText],
       ['Frame rate', `${p.fps} fps`],
-      ['Quality', `${o['record-quality']}${o['record-bitrate'] !== '0' ? `, ${o['record-bitrate']} Mbps` : ''}`],
-      ['Length', `up to ${clock(p.estimate.upper_s)}`],
+      ['Quality', `${qLabel}${o['record-bitrate'] !== '0' ? `, ${o['record-bitrate']} Mbps` : ''}`],
+      ['Length', lengthConfirm],
+      ['Range', this.rangeDisplayLabel()],
       ['File', `up to ${formatBytes(p.estimate.size_upper_bytes)}`],
       ['Save to', this.canPickFile() ? 'Choose a file' : 'Browser download'],
     ];
@@ -1699,28 +2281,44 @@ export class RecordDialog {
     if (this.form.download) o[DOWNLOAD_KEY] = '1';
     if (this.supplied.has(LENGTH_KEY)) o[LENGTH_KEY] = String(this.targetSeconds());
     const supplied = [...this.supplied].map((k) => `${k}=${o[k] ?? ''}`);
+    const noEncoder = !pending && !resolved;
+    const blocked = pending || noEncoder;
     this.body.replaceChildren(...kids(
-      h('p', {}, 'Please check these values before the recording starts.'),
-      h('dl.rec-facts', {}, ...rows.flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])),
-      supplied.length ? h('div', {}, h('p', {}, 'Set by the link or a recipe, not typed here:'), h('ul.rec-supplied-list', {}, ...supplied.map((s) => h('li', {}, h('code', {}, s))))) : null,
+      h('p.rec-confirm-lead', {}, 'Please check these values before the recording starts.'),
+      pending ? h('p.rec-note', { role: 'status' }, 'Checking which video size this browser can encode…') : null,
+      noEncoder ? h('p.rec-error', {}, errorText({ code: 'record_no_encoder', text: '' })) : null,
+      h('div.rec-card-box', {}, h('dl.rec-facts.rec-confirm-facts', {}, ...rows.flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]))),
+      supplied.length ? h('div.rec-supplied-box', {}, h('p', {}, 'Set by the link or a recipe, not typed here:'), h('ul.rec-supplied-list', {}, ...supplied.map((s) => h('li', {}, h('code', {}, s))))) : null,
     ));
-    const go = h('button.btn.btn-primary.rec-confirm', { type: 'button' }, recordIcon(), 'Start recording…');
+    const go = h('button.btn.btn-primary.rec-confirm', { type: 'button', disabled: blocked }, recordIcon(), 'Start recording…');
     go.addEventListener('click', () => {
+      const currentPlan = this.plan;
+      const currentChoice = this.resolvedChoice(currentPlan);
+      if (!currentPlan || !currentChoice) return;
       this.confirmed = true;
+      this.confirmedKey = this.authorizedKey(currentPlan, currentChoice.candidate.width, currentChoice.candidate.height);
       this.screen = 'config';
       this.recordClicked();
     });
     this.foot.replaceChildren(...kids(h('span.rec-spacer'), h('button.btn', { type: 'button', onclick: () => this.showConfig() }, 'Back'), go));
-    go.focus();
+    (blocked ? this.panel : go).focus();
   }
 
-  private async start(name: string, picked: Promise<FileHandleLike> | null): Promise<void> {
+  private startAborted(token: number): boolean {
+    return this.disposed || !this.isOpen || this.startToken !== token;
+  }
+
+  private async start(name: string, picked: Promise<FileHandleLike> | null, expectedWidth: number, expectedHeight: number): Promise<void> {
+    const token = ++this.startToken;
+    this.starting = true;
     const startBtn = this.foot.querySelector<HTMLButtonElement>('.rec-start, .rec-confirm');
     if (startBtn) startBtn.disabled = true;
     let sink: Sink;
     try {
       sink = picked ? await FileSink.open(await picked) : new MemorySink(name, testConfig().blobCap ?? BLOB_CAP);
     } catch (e) {
+      if (this.startToken === token) this.starting = false;
+      if (this.startAborted(token)) return;
       // A dismissed picker leaves the dialog open (REC-16).
       if (e instanceof DOMException && e.name === 'AbortError') {
         this.showConfig();
@@ -1733,22 +2331,49 @@ export class RecordDialog {
       if (est) est.textContent = `The file could not be opened (${se.name}).`;
       return;
     }
+    if (this.startAborted(token)) {
+      if (this.startToken === token) this.starting = false;
+      await sink.abort();
+      return;
+    }
     try {
-      await this.startRecording(sink);
+      await this.startRecording(sink, token, expectedWidth, expectedHeight);
     } catch (e) {
       await sink.abort();
+      if (this.startAborted(token)) return;
       this.runError = parseWasmError(e, 'record_encoder_failed');
       this.showFailed(false);
       this.endRun();
+    } finally {
+      if (this.startToken === token) this.starting = false;
     }
   }
 
-  private async startRecording(sink: Sink): Promise<void> {
+  private async startRecording(sink: Sink, token: number, expectedWidth: number, expectedHeight: number): Promise<void> {
     const factory = this.factory!;
     let plan = this.plan!;
-    const choice = this.choice ?? (await this.probeLadder(plan));
+    const choice = this.resolvedChoice(plan) ?? (await this.probeLadder(plan));
+    if (this.startAborted(token)) {
+      await sink.abort();
+      return;
+    }
     if (!choice) throw new Error(`record_no_encoder: ${ERROR_TEXT['record_no_encoder']}`);
     const cand = choice.candidate;
+    if (
+      cand.width !== expectedWidth ||
+      cand.height !== expectedHeight ||
+      (this.needsConfirm() && (!this.confirmed || this.confirmedKey !== this.authorizedKey(plan, cand.width, cand.height)))
+    ) {
+      this.confirmed = false;
+      this.confirmedKey = '';
+      await sink.abort();
+      if (this.needsConfirm()) this.showConfirm();
+      else this.showConfig();
+      return;
+    }
+    // Stop any background preview work before measuring/recording so it does not compete for the main thread.
+    this.previewToken++;
+    window.clearTimeout(this.previewTimer);
     let json = this.optionsJson();
     if (cand.width !== plan.width || cand.height !== plan.height) {
       // The accepted ladder step is smaller (REC-52): record at that size.
@@ -1759,8 +2384,13 @@ export class RecordDialog {
     }
     let rec = this.ensureRecorder(json);
     if (this.cardsNeedExactLength() && !(this.exact && this.exact.json === json)) {
-      // On Start, so the title card can say how long the video is. Stopped, the recording goes on without it.
+      // On Start, so the title card can say how long the video is. Pressing Stop continues without it;
+      // closing or cancelling the dialog aborts Start cleanly.
       await this.measure(json, 'Measuring the video for its title card…');
+      if (this.startAborted(token)) {
+        await sink.abort();
+        return;
+      }
       rec = this.ensureRecorder(json);
     }
     plan = parsePlan(rec.plan_json());
@@ -1768,7 +2398,7 @@ export class RecordDialog {
     this.previewToken++;
     if (!this.form.download) saveRemembered(this.recordOptions());
 
-    const recipeBytes = this.form.metadata === 'embed' ? new TextEncoder().encode(rec.recipe_json('embedded', this.recipeContext(null))) : undefined;
+    const recipeBytes = this.form.metadata === 'embed' ? new TextEncoder().encode(rec.recipe_json('embedded', this.recipeContext(null, false))) : undefined;
     this.sink = sink;
     const recording = new Recording({
       factory,
@@ -2022,13 +2652,13 @@ export class RecordDialog {
 
   // --- end screens ---
 
-  private recipeContext(result: Record<string, unknown> | null): string {
+  private recipeContext(result: Record<string, unknown> | null, confirmed = false): string {
     const s = this.host.source;
     const head = s.head || this.cb.head();
     return JSON.stringify({
       build: BUILD,
       source: { ...s, head },
-      confirmed: this.sourceConfirmed,
+      confirmed,
       time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       created: new Date().toISOString(),
       result: result ?? {},
@@ -2050,17 +2680,12 @@ export class RecordDialog {
       container_frames: r?.frames ?? 0,
       bytes: r?.bytes ?? 0,
     };
-    const was = this.sourceConfirmed;
     try {
-      this.sourceConfirmed = false;
-      const plain = rec.recipe_json('sidecar', this.recipeContext(result));
-      this.sourceConfirmed = true;
-      const confirmed = rec.recipe_json('sidecar', this.recipeContext(result));
+      const plain = rec.recipe_json('sidecar', this.recipeContext(result, false));
+      const confirmed = rec.recipe_json('sidecar', this.recipeContext(result, true));
       this.sidecars = { plain, confirmed };
     } catch {
       this.sidecars = null;
-    } finally {
-      this.sourceConfirmed = was;
     }
   }
 
@@ -2110,7 +2735,8 @@ export class RecordDialog {
       download(blob, name, this.outputUrl);
     }
     // The recipe, named by what it is for: the settings that make this video again (`<name>.recipe.json`).
-    const recipeBtn = h('button.btn', { type: 'button', 'aria-describedby': 'rec-recipe-what', onclick: () => this.downloadRecipe(name) }, 'Save settings to reproduce this video');
+    const stem = name.replace(/\.mp4$/, '') || 'gource';
+    const recipeBtn = h('button.btn.btn-small', { type: 'button', 'aria-describedby': 'rec-recipe-what', onclick: () => this.downloadRecipe(name) }, 'Save settings to reproduce this video');
     const privateSource = this.host.source.kind !== 'repo' || this.host.source.private;
     const confirm = privateSource
       ? (() => {
@@ -2119,9 +2745,46 @@ export class RecordDialog {
           return h('label.rec-check', {}, input, h('span', {}, `Include the source (${this.host.source.path}) and its commit in the recipe`));
         })()
       : null;
+    const embeddedInMp4 = this.form.metadata === 'embed' && !r.recipeDropped;
+    // Inline browser-setup saver on completion, clearly separate from .recipe.json reproduction.
+    const setupInput = h('input.rec-input', { type: 'text', placeholder: 'Setup name', 'aria-label': 'Browser setup name', autocomplete: 'off' });
+    const setupStatus = h('span.rec-preset-state', { role: 'status' });
+    const setupSave = h('button.btn.btn-small', {
+      type: 'button',
+      onclick: () => {
+        const n = setupInput.value.trim();
+        if (!n) {
+          setupInput.focus();
+          return;
+        }
+        const stored = loadPresets();
+        stored.set(n, this.presetValues());
+        setupStatus.textContent = savePresets(stored) ? `Saved "${n}" in this browser.` : 'This browser does not allow saving setups.';
+      },
+    }, 'Save browser setup');
+    const reuseCard = h(
+      'div.rec-card-box.rec-done-reuse',
+      {},
+      h('p.rec-fold-subhead', {}, 'Reuse or reproduce these settings'),
+      h(
+        'div.rec-done-reuse-part',
+        {},
+        h('p.rec-done-reuse-title', {}, 'Reuse on any repository ', h('span.rec-mark', {}, 'Saved in this browser')),
+        h('p.rec-note.rec-tight-note', {}, 'Keeps size, length, quality and look in this browser. Skips repository title and dates.'),
+        h('div.rec-row', {}, setupInput, setupSave, setupStatus),
+      ),
+      h(
+        'div.rec-done-reuse-part',
+        {},
+        h('p.rec-done-reuse-title', {}, 'Reproduce this exact video ', h('span.rec-mark', {}, embeddedInMp4 ? 'Metadata in MP4' : 'Not stored in MP4')),
+        h('p.rec-note.rec-tight-note#rec-recipe-what', {}, `Save settings keeps a small file (${stem}.recipe.json). With this log open, drop it on the Record video dialog to record with these settings again. Video files (.mp4) are not imported.`),
+        confirm,
+        h('div.rec-row', {}, recipeBtn),
+      ),
+    );
     // What the person needs first: which file, how long and how large, and that it stayed here. The encoding is folded.
     this.body.replaceChildren(...kids(
-      h('div.rec-saved', {},
+      h('div.rec-saved.rec-card-box', {},
         icon('file'),
         h('div', {},
           h('p.rec-saved-name', {}, h('strong', {}, name)),
@@ -2131,17 +2794,17 @@ export class RecordDialog {
         : 'Check your downloads. If the video is missing, choose Download video. Nothing was uploaded.')),
       ...cautions.map((n) => h('p.rec-warn.rec-caution', {}, icon('alert'), h('span', {}, n))),
       ...notes.map((n) => h('p.rec-note', {}, n)),
-      h('p.rec-note#rec-recipe-what', {}, `Save settings keeps a small file (${name.replace(/\.mp4$/, '') || 'gource'}.recipe.json). With this log open, drop it on the Record video dialog to record with these settings again.`),
-      h('details.rec-details', {}, h('summary', {}, 'Technical details'),
-        h('dl.rec-facts', {},
-          h('dt', {}, 'Frames'), h('dd', {}, formatCount(r.frames)),
-          h('dt', {}, 'Codec'), h('dd', {}, `${profileName(r.codec)} (${r.codec})`),
-          ...(c ? [h('dt', {}, 'Encoder'), h('dd', {}, hardwareWords(c.hardware_acceleration))] : []))),
-      confirm,
+      reuseCard,
+      h('details.rec-fold.rec-details', {}, h('summary', {}, 'Technical details'),
+        h('div.rec-fold-body', {},
+          h('dl.rec-facts', {},
+            h('dt', {}, 'Frames'), h('dd', {}, formatCount(r.frames)),
+            h('dt', {}, 'Codec'), h('dd', {}, `${profileName(r.codec)} (${r.codec})`),
+            ...(c ? [h('dt', {}, 'Encoder'), h('dd', {}, hardwareWords(c.hardware_acceleration))] : [])))),
     ));
     const again = h('button.btn', { type: 'button', onclick: () => this.recordAgain() }, 'Record again');
     const open = blob && this.outputUrl ? h('a.btn', { href: this.outputUrl, download: name }, 'Download video') : null;
-    this.foot.replaceChildren(...kids(open, recipeBtn, h('span.rec-spacer'), again, h('button.btn.btn-primary', { type: 'button', onclick: () => this.close() }, 'Close')));
+    this.foot.replaceChildren(...kids(open, h('span.rec-spacer'), again, h('button.btn.btn-primary', { type: 'button', onclick: () => this.close() }, 'Close')));
     this.announce(`Recording finished: ${name}.`);
     this.markDoneTitle();
     (open ?? again).focus();
@@ -2165,10 +2828,18 @@ export class RecordDialog {
     this.result = null;
     this.sidecars = null;
     this.confirmed = false;
+    this.confirmedKey = '';
+    this.choice = null;
+    this.choicePromise = null;
+    this.choiceKey = '';
+    this.choiceDone = false;
+    this.sourceConfirmed = false;
+    this.startToken++;
+    this.starting = false;
     this.planJson = '';
     this.showConfig();
     this.panel.focus();
-    this.schedulePlan(0);
+    this.schedulePlan(0, true);
   }
 
   private showFailed(canSave: boolean): void {
@@ -2258,6 +2929,41 @@ function closeIcon(): SVGSVGElement {
   const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
   path.setAttribute('d', 'M6 6l12 12M18 6L6 18');
   svg.append(path);
+  return svg;
+}
+
+function aspectIcon(kind: 'landscape' | 'portrait'): SVGSVGElement {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('class', `icon rec-aspect-icon rec-aspect-${kind}`);
+  svg.setAttribute('aria-hidden', 'true');
+  const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+  if (kind === 'landscape') {
+    rect.setAttribute('x', '2.5');
+    rect.setAttribute('y', '5.5');
+    rect.setAttribute('width', '19');
+    rect.setAttribute('height', '13');
+  } else {
+    rect.setAttribute('x', '6.5');
+    rect.setAttribute('y', '2.5');
+    rect.setAttribute('width', '11');
+    rect.setAttribute('height', '19');
+  }
+  rect.setAttribute('rx', '2');
+  svg.append(rect);
+  return svg;
+}
+
+function layersIcon(): SVGSVGElement {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('class', 'icon icon-layers');
+  svg.setAttribute('aria-hidden', 'true');
+  const p1 = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  p1.setAttribute('d', 'M12 2L2 7l10 5 10-5-10-5z');
+  const p2 = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  p2.setAttribute('d', 'M2 17l10 5 10-5M2 12l10 5 10-5');
+  svg.append(p1, p2);
   return svg;
 }
 

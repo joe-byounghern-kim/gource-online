@@ -46,6 +46,8 @@ async function openDialog(page: Page, fault?: 'record_empty_run' | 'record_inval
 
 async function emptyDates(page: Page) {
   const dialog = page.getByRole('dialog', { name: 'Record video' });
+  const change = dialog.getByRole('button', { name: 'Change…', exact: true });
+  if (await change.isVisible()) await change.click();
   await dialog.getByRole('radio', { name: 'Dates', exact: true }).check();
   await dialog.locator('#rec-in-startDate').fill('2150-01-01');
   await dialog.locator('#rec-in-stopDate').fill('2150-01-02');
@@ -77,6 +79,7 @@ test('RPA-4: empty estimate disables Record and offers exact activity-neutral co
 
 test('RPA-4: keyboard widening clears recording range options and replans without exporting', async ({ page }) => {
   const dialog = await openDialog(page);
+  await dialog.locator('.rec-fold-more > summary').click();
   await dialog.getByRole('radio', { name: '25 fps', exact: true }).check();
   await dialog.getByRole('radio', { name: 'Custom speed', exact: true }).check();
   await dialog.locator('#rec-in-spd').fill('4');
@@ -174,6 +177,7 @@ test('RPA-4: identical free text under a nonempty error code does not offer rang
 test('RPA-4: recording PR visibility has an accessible label and only changes recording options', async ({ page }) => {
   const dialog = await openDialog(page);
   const callsBefore = (await engineCalls(page, 'set_option')).length;
+  await dialog.locator('.rec-fold-more > summary').click();
   const showPullRequests = dialog.getByRole('checkbox', { name: 'Pull requests', exact: true });
   await expect(showPullRequests).toBeChecked();
   await showPullRequests.uncheck();

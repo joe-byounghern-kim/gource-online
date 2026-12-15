@@ -346,33 +346,36 @@ test('?preset= opens a link in that style, whose link then holds the options; an
   expect((await setOptionCalls(page)).map(([name]) => name)).not.toContain('time-scale');
 });
 
-test('the record dialog offers the built-in styles beside the saved presets', async ({ page }) => {
+test('the record dialog offers built-in styles separately from saved browser setups', async ({ page }) => {
   await page.goto(playing('/samples/ai-coauthors.log', {}, 'mock=1&mock-record=1'));
   await expect(page.locator('.record-btn')).toHaveAttribute('aria-disabled', 'false', { timeout: 15_000 });
   await page.locator('.record-btn').click();
   const dialog = page.locator('.rec-dialog');
+  await dialog.locator('.rec-fold-more > summary').click();
+  await dialog.locator('.rec-fold-reuse > summary').click();
+  const styleGroup = dialog.getByRole('group', { name: 'Visual style' });
+  await expect(styleGroup.locator('label span')).toHaveText(['Current view', 'Default', 'Calm', 'Clear', 'Abstract']);
   const presets = dialog.locator('#rec-presets');
-  await expect(presets.locator('optgroup[label="Built-in styles"] option')).toHaveText(['Default', 'Calm', 'Clear', 'Abstract']);
-  await expect(presets.locator('optgroup[label="Saved presets"]')).toHaveCount(0);
+  await expect(presets.locator('option:not([disabled])')).toHaveCount(0);
   const del = dialog.locator('.rec-presets').getByRole('button', { name: 'Delete' });
   const shown = (label: string) => dialog.getByLabel(label, { exact: true });
 
-  await presets.selectOption({ label: 'Abstract' });
-  await expect(presets.locator('option:checked')).toHaveText('Abstract');
+  await styleGroup.getByRole('radio', { name: 'Abstract', exact: true }).check();
+  await expect(styleGroup.getByRole('radio', { name: 'Abstract', exact: true })).toBeChecked();
   for (const label of ['Date', 'User names', 'File names', 'Directory names']) await expect(shown(label)).not.toBeChecked();
   await expect(shown('Bloom')).toBeChecked();
   // The flashing note stays with Abstract's strong bloom.
   await expect(dialog).toContainText('The video can contain flashing (beams and bloom)');
   await expect(del).toBeDisabled();
 
-  await presets.selectOption({ label: 'Calm' });
+  await styleGroup.getByRole('radio', { name: 'Calm', exact: true }).check();
   await expect(dialog.locator('#rec-in-timeScale')).toHaveValue('0.5');
   await expect(shown('Date')).toBeChecked();
   await expect(shown('File names')).not.toBeChecked();
 
-  // A preset saved after a style keeps the style's other options, and gives them back.
-  await dialog.getByLabel('Preset name').fill('quiet');
-  await dialog.getByRole('button', { name: 'Save preset' }).click();
+  // A browser setup saved after a style keeps the style's other options, and gives them back.
+  await dialog.getByLabel('Setup name').fill('quiet');
+  await dialog.getByRole('button', { name: 'Save browser setup' }).click();
   const saved = async () => JSON.parse((await page.evaluate(() => localStorage.getItem('gource.record.presets'))) ?? '{}') as Record<string, Record<string, string>>;
   expect((await saved())['quiet']).toMatchObject({
     'time-scale': '0.5',
@@ -382,65 +385,68 @@ test('the record dialog offers the built-in styles beside the saved presets', as
     'background-colour': '1A1A1A',
     'font-scale': '',
   });
-  await expect(presets.locator('optgroup[label="Saved presets"] option')).toHaveText(['quiet']);
+  await expect(presets.locator('option:not([disabled])')).toHaveText(['quiet']);
 
-  await presets.selectOption({ label: 'Default' });
+  await styleGroup.getByRole('radio', { name: 'Default', exact: true }).check();
   await expect(dialog.locator('#rec-in-timeScale')).toHaveValue('1');
   await presets.selectOption('quiet');
   await expect(dialog.locator('#rec-in-timeScale')).toHaveValue('0.5');
   await expect(del).toBeEnabled();
-  await dialog.getByLabel('Preset name').fill('copy');
-  await dialog.getByRole('button', { name: 'Save preset' }).click();
+  await dialog.getByLabel('Setup name').fill('copy');
+  await dialog.getByRole('button', { name: 'Save browser setup' }).click();
   expect((await saved())['copy']).toEqual((await saved())['quiet']);
 });
 
-test('record dialog: a style keeps what the viewer hid; a saved preset replaces a style; Current view gives the live look back', async ({ page }) => {
+test('record dialog: a style keeps what the viewer hid; a saved setup replaces a style; Current view gives the live look back', async ({ page }) => {
   await page.goto(playing('/samples/ai-coauthors.log', { hide: 'bloom,avatars' }, 'mock=1&mock-record=1'));
   await expect(page.locator('.record-btn')).toHaveAttribute('aria-disabled', 'false', { timeout: 15_000 });
   await page.locator('.record-btn').click();
   const dialog = page.locator('.rec-dialog');
+  await dialog.locator('.rec-fold-more > summary').click();
+  await dialog.locator('.rec-fold-reuse > summary').click();
+  const styleGroup = dialog.getByRole('group', { name: 'Visual style' });
   const presets = dialog.locator('#rec-presets');
   const shown = (label: string) => dialog.getByLabel(label, { exact: true });
   const saved = async () => JSON.parse((await page.evaluate(() => localStorage.getItem('gource.record.presets'))) ?? '{}') as Record<string, Record<string, string>>;
   const save = async (name: string) => {
-    await dialog.getByLabel('Preset name').fill(name);
-    await dialog.getByRole('button', { name: 'Save preset' }).click();
-    await expect(dialog.locator('.rec-preset-state')).toHaveText(`Saved "${name}".`);
+    await dialog.getByLabel('Setup name').fill(name);
+    await dialog.getByRole('button', { name: 'Save browser setup' }).click();
+    await expect(dialog.locator('.rec-preset-state')).toHaveText(`Saved "${name}" in this browser.`);
     return (await saved())[name]!;
   };
   const hidden = (values: Record<string, string>) => values['hide']!.split(',').filter((e) => e !== '');
 
   // The form starts from the live view.
-  await expect(presets.locator('option:checked')).toHaveText('Current view');
+  await expect(styleGroup.getByRole('radio', { name: 'Current view', exact: true })).toBeChecked();
   const start = await save('start');
   expect(hidden(start)).toEqual(['bloom', 'avatars']);
 
   // Abstract hides its elements and keeps the viewer's hidden bloom and custom avatars.
-  await presets.selectOption({ label: 'Abstract' });
+  await styleGroup.getByRole('radio', { name: 'Abstract', exact: true }).check();
   for (const label of ['Date', 'User names', 'File names', 'Directory names', 'Bloom']) await expect(shown(label)).not.toBeChecked();
   if (await shown('Custom avatars').count()) await expect(shown('Custom avatars')).not.toBeChecked();
   const abstract = await save('abstract');
   expect(hidden(abstract)).toEqual(expect.arrayContaining(['date', 'usernames', 'filenames', 'dirnames', 'bloom', 'avatars']));
   expect(abstract).toMatchObject({ 'background-colour': '000000', 'bloom-intensity': '1.5', elasticity: '0.5' });
 
-  // A preset saved without a style, chosen after one, has none of the style's options.
+  // A setup saved without a style, chosen after one, has none of the style's options.
   await presets.selectOption('start');
   expect(await save('start-again')).toEqual(start);
 
   // Current view: the live view's look again, after a style.
-  await presets.selectOption({ label: 'Calm' });
+  await styleGroup.getByRole('radio', { name: 'Calm', exact: true }).check();
   await expect(dialog.locator('#rec-in-timeScale')).toHaveValue('0.5');
-  await presets.selectOption({ label: 'Current view' });
+  await styleGroup.getByRole('radio', { name: 'Current view', exact: true }).check();
   await expect(dialog.locator('#rec-in-timeScale')).toHaveValue('1');
   expect(await save('back')).toEqual(start);
 
-  // A saved preset brings back its look, never the options of a run it may hold.
+  // A saved setup brings back its look, never the options of a run it may hold.
   await page.evaluate((values) => {
     const stored = JSON.parse(localStorage.getItem('gource.record.presets') ?? '{}');
     stored['run'] = { ...values, 'bloom-intensity': '2', 'stop-position': '0.5', 'file-filter': 'vendor/' };
     localStorage.setItem('gource.record.presets', JSON.stringify(stored));
   }, start);
-  await presets.selectOption({ label: 'Clear' });
+  await styleGroup.getByRole('radio', { name: 'Clear', exact: true }).check();
   await presets.selectOption('run');
   const run = await save('run-check');
   expect(run['bloom-intensity']).toBe('2');

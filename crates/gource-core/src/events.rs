@@ -622,6 +622,17 @@ impl EventLog {
         &self.avatars
     }
 
+    /// Every supplied custom avatar (`set_supplied_avatar`), sorted by user name.
+    pub fn supplied_avatars(&self) -> Vec<(&str, AvatarSpec)> {
+        let mut out: Vec<(&str, AvatarSpec)> = self
+            .supplied_avatars
+            .iter()
+            .map(|(k, &v)| (k.as_ref(), v))
+            .collect();
+        out.sort_unstable_by_key(|&(name, _)| name);
+        out
+    }
+
     /// Append a commit. Commits without changes are ignored, as in Gource.
     pub fn push_commit<I>(
         &mut self,

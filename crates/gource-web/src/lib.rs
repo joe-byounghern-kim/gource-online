@@ -19,13 +19,15 @@ pub mod engine;
 pub mod input;
 pub mod parser;
 pub mod preview;
+#[cfg(feature = "record")]
 pub mod record;
+pub mod snapshot;
 pub mod status;
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", feature = "wasm-exports"))]
 mod wasm;
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", feature = "wasm-exports", feature = "record"))]
 pub use record::wasm::{GourceRecorder, Mp4Muxer, WasmRecordPlanner};
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", feature = "wasm-exports"))]
 pub use wasm::{AvatarPreview, GourceApp, LogParser};

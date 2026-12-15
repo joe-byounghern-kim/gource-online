@@ -107,12 +107,14 @@ const HARNESS = `<!doctype html><meta charset="utf-8"><title>parity</title>
 <style>html,body{margin:0;background:#000}canvas{display:block;width:1280px;height:720px}</style>
 <canvas id="c" width="1280" height="720"></canvas>
 <script type="module">
-import init, { GourceApp, LogParser } from '/wasm/gource_web.js';
+import { installAtlases } from '/png.mjs';
+import init, { GourceApp, LogParser, install_atlas } from '/wasm/gource_web.js';
 window.parity = {
   async start(logUrl, options) {
     const face = new FontFace('GourceSans', 'url(/font/FreeSans.ttf)');
     document.fonts.add(await face.load());
     await init();
+    await installAtlases({ install_atlas }, '/avatars.png', '/decorations.png');
     const canvas = document.getElementById('c');
     const app = new GourceApp(canvas);
     app.resize(1280, 720, 1);
@@ -149,7 +151,7 @@ window.parity = {
 };
 </script>`;
 
-const MIME = { '.js': 'text/javascript', '.wasm': 'application/wasm', '.ttf': 'font/ttf', '.log': 'text/plain' };
+const MIME = { '.mjs': 'text/javascript', '.png': 'image/png', '.js': 'text/javascript', '.wasm': 'application/wasm', '.ttf': 'font/ttf', '.log': 'text/plain' };
 const server = createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
   let file = null;
@@ -162,6 +164,8 @@ const server = createServer((req, res) => {
     return res.end(HARNESS);
   }
   if (url.pathname.startsWith('/wasm/')) file = join(root, 'packages/viewer/src/wasm', url.pathname.slice(6));
+  else if (url.pathname === '/png.mjs') file = join(root, 'packages/viewer/src/engine/png.mjs');
+  else if (['/avatars.png', '/decorations.png'].includes(url.pathname)) file = join(root, 'data', url.pathname);
   else if (url.pathname === '/font/FreeSans.ttf') file = join(root, 'data/fonts/FreeSans.ttf');
   else if (url.pathname.startsWith('/log/')) file = join(opts.ref, decodeURIComponent(url.pathname.slice(5)), 'input.log');
   if (!file || file.includes('..') || !existsSync(file)) {

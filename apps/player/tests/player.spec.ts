@@ -239,7 +239,7 @@ test.describe('by postMessage', () => {
     await page.locator('.record-btn').click();
     const dialog = page.getByRole('dialog', { name: 'Record video' });
     // The dialog is drawn first, so the absence below is not just an empty dialog.
-    await expect(dialog.getByRole('button', { name: 'Save preset' })).toBeVisible();
+    await expect(dialog.getByRole('button', { name: 'Record…' })).toBeVisible();
     await expect(dialog.locator('.rec-warn')).toHaveCount(0);
   });
 
@@ -700,6 +700,7 @@ test.describe('events for the page that opened or embeds the player', () => {
       const opened = await openPlayer(page, `${o.player}/?mock=1&mock-record=1&${agent}${extra}${fragment({ src: `${o.logs}/events.log`, title: 'Public repo' })}`);
       const dialog = opened.locator('.rec-dialog');
       await expect(dialog).toBeVisible({ timeout: 15_000 });
+      await dialog.locator('.rec-fold-more > summary').click();
       const mark = dialog.getByRole('checkbox', { name: 'gource.online mark and end card' });
       await (branding ? expect(mark).toBeChecked() : expect(mark).not.toBeChecked());
       await dialog.locator('.rec-start').click();

@@ -41,13 +41,16 @@ async function record(page: Page, size: string): Promise<number> {
   await page.locator('.record-btn').click();
   const dialog = page.getByRole('dialog', { name: 'Record video' });
   await expect(dialog).toBeVisible();
+  await dialog.locator('.rec-fold-more > summary').click();
   await dialog.locator(`input[name="rec-size"][value="${size}"]`).check();
   await dialog.locator('input[name="rec-fps"][value="30"]').check();
-  await dialog.locator('input[name="rec-length"][value="15"]').check();
+  await dialog.locator('input[name="rec-length"][value="custom"]').check();
+  await dialog.locator('#rec-in-seconds').fill('15');
   await expect(dialog.getByLabel('gource.online mark and end card')).toBeChecked();
   await expect(dialog.getByLabel('Title card')).toBeChecked();
   await expect(dialog.getByLabel('Name on cards')).toHaveValue('acme/rocket');
   await expect(dialog.locator('.rec-encoder')).toContainText('H.264', { timeout: 30_000 });
+  await dialog.locator('.rec-details > summary').click();
   await dialog.getByRole('button', { name: 'Calculate exact length' }).click();
   await expect(dialog.locator('.rec-estimate')).toContainText('Exactly', { timeout: 300_000 });
   const frames = await page.evaluate(() => (window.__record!.plan() as { estimate: { frames: number } }).estimate.frames);

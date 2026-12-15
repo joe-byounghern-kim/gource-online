@@ -156,7 +156,7 @@ function writeJson(key: string, value: unknown): boolean {
 }
 
 function stringRecord(v: unknown): Record<string, string> {
-  const out: Record<string, string> = {};
+  const out = Object.create(null) as Record<string, string>;
   if (v && typeof v === 'object' && !Array.isArray(v)) {
     for (const [k, s] of Object.entries(v)) if (typeof s === 'string') out[k] = s;
   }
@@ -176,6 +176,9 @@ export function saveRemembered(options: Record<string, string>): void {
   writeJson(LAST_KEY, out);
 }
 
+/** Run-specific filter keys that saved browser setups never reapply and should not keep across saves. */
+const LEGACY_PRESET_FILTER_KEYS = new Set(['user-filter', 'file-filter']);
+
 /** Named presets: dialog values by name (title and range are never stored). */
 export function loadPresets(): Map<string, Record<string, string>> {
   const raw = readJson(PRESETS_KEY);
@@ -187,7 +190,16 @@ export function loadPresets(): Map<string, Record<string, string>> {
 }
 
 export function savePresets(presets: Map<string, Record<string, string>>): boolean {
-  return writeJson(PRESETS_KEY, Object.fromEntries(presets));
+  const cleaned = Object.create(null) as Record<string, Record<string, string>>;
+  for (const [name, values] of presets) {
+    const next = Object.create(null) as Record<string, string>;
+    for (const [k, v] of Object.entries(values)) {
+      if (LEGACY_PRESET_FILTER_KEYS.has(k)) continue;
+      next[k] = v;
+    }
+    cleaned[name] = next;
+  }
+  return writeJson(PRESETS_KEY, cleaned);
 }
 
 // --- file names (REC-62) ---

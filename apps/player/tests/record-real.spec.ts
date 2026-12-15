@@ -105,6 +105,7 @@ async function configure(page: Page, spec: RunSpec): Promise<{ frames: number; u
   await page.locator('.record-btn').click();
   const dialog = page.getByRole('dialog', { name: 'Record video' });
   await expect(dialog).toBeVisible();
+  await dialog.locator('.rec-fold-more > summary').click();
   await dialog.locator(`input[name="rec-size"][value="${spec.size}"]`).check();
   await dialog.locator(`input[name="rec-fps"][value="${spec.fps ?? '60'}"]`).check();
   if (spec.spd) {
@@ -113,15 +114,17 @@ async function configure(page: Page, spec: RunSpec): Promise<{ frames: number; u
   }
   if (spec.maxSeconds) await dialog.locator('#rec-in-max').fill(spec.maxSeconds);
   if (spec.range === 'current') {
+    await dialog.getByRole('button', { name: 'Change…', exact: true }).click();
     await dialog.getByRole('radio', { name: 'From current position', exact: true }).check();
     await expect(dialog.locator('.rec-current-note')).toContainText('Starts with the files and tree');
     await expect(dialog).toContainText('Your zoom and rotation are not recorded.');
   } else if (spec.range) {
+    await dialog.getByRole('button', { name: 'Change…', exact: true }).click();
     await dialog.getByRole('radio', { name: 'Dates', exact: true }).check();
     await dialog.locator('#rec-in-startDate').fill(spec.range.start);
     await dialog.locator('#rec-in-stopDate').fill(spec.range.stop);
   }
-  if (spec.layout || spec.metadata) await dialog.locator('.rec-details').evaluate((d) => ((d as HTMLDetailsElement).open = true));
+  if (spec.layout || spec.metadata || spec.exact) await dialog.locator('.rec-details').evaluate((d) => ((d as HTMLDetailsElement).open = true));
   if (spec.layout) await dialog.locator('#rec-sel-layout').selectOption(spec.layout);
   if (spec.metadata) await dialog.locator('#rec-sel-metadata').selectOption(spec.metadata);
   await expect(dialog.locator('.rec-encoder')).toContainText('H.264', { timeout: 30_000 });
@@ -768,3 +771,46 @@ test('a link with style rules: one F1 notice, and the same frames on a fresh pag
   await expect(fresh.locator('.ai-notice')).toHaveCount(1);
   await fresh.close();
 });
+
+for (const preset of [
+  { id: 'match', width: 1920, height: 1080, fps: 60, maxSeconds: '3', minDuration: 2.5, maxDuration: 3.5 },
+  { id: 'quick', width: 1920, height: 1080, fps: 30, minDuration: 27, maxDuration: 33 },
+  { id: 'vertical', width: 1080, height: 1920, fps: 30, minDuration: 13, maxDuration: 17 },
+] as const) {
+  test(`quick format ${preset.id} exports a decoded MP4 with expected dimensions, fps, duration and nonblank frames`, async ({ page }, info) => {
+    const requests: string[] = [];
+    page.on('request', (req) => requests.push(new URL(req.url()).pathname));
+    await openRun(page, { name: `preset-${preset.id}`, log: '/samples/branding.log', size: `${preset.width}x${preset.height}`, fps: String(preset.fps) });
+    expect(requests.some((p) => /gource_web_record/.test(p))).toBe(false);
+
+    await page.locator('.record-btn').click();
+    const dialog = page.getByRole('dialog', { name: 'Record video' });
+    await expect(dialog).toBeVisible();
+    await dialog.locator(`[data-format="${preset.id}"]`).click();
+    await expect(dialog.locator(`[data-format="${preset.id}"]`)).toHaveAttribute('aria-pressed', 'true');
+    if ('maxSeconds' in preset && preset.maxSeconds) {
+      await dialog.locator('.rec-fold-more > summary').click();
+      await dialog.locator('#rec-in-max').fill(preset.maxSeconds);
+    }
+    await expect(dialog.locator('.rec-encoder')).toContainText('H.264', { timeout: 30_000 });
+    expect(requests.filter((p) => /gource_web_record.*\.wasm$/.test(p))).toHaveLength(1);
+
+    const run = await record(page, [0, 45, 90]);
+    const analysis = await analyse(page, [0, 45, 90]);
+    expect(analysis.decodeError).toBe('');
+    expect(analysis.videoError).toBe('');
+    expect(analysis.width).toBe(preset.width);
+    expect(analysis.height).toBe(preset.height);
+    expect(analysis.videoWidth).toBe(preset.width);
+    expect(analysis.videoHeight).toBe(preset.height);
+    expect(analysis.decoded).toBe(run.frames);
+    expect(analysis.sumDurationsSeconds).toBeGreaterThanOrEqual(preset.minDuration);
+    expect(analysis.sumDurationsSeconds).toBeLessThanOrEqual(preset.maxDuration);
+    expect(Math.round(analysis.decoded / analysis.sumDurationsSeconds)).toBe(preset.fps);
+    expect(analysis.compare.some((c) => c.foregroundPixels > 50)).toBe(true);
+    await info.attach(`preset-${preset.id}.json`, {
+      body: JSON.stringify({ preset, frames: run.frames, bytes: analysis.bytes, duration: analysis.sumDurationsSeconds, width: analysis.width, height: analysis.height }),
+      contentType: 'application/json',
+    });
+  });
+}

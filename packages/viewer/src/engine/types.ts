@@ -62,6 +62,10 @@ export interface GourceApp {
   date_at(fraction: number): string;
   /** JSON-encoded {@link EngineStatus}. */
   status(): string;
+  /** Encode the complete event log for the lazy-loaded recording wasm module (REC-119). */
+  export_log_batch?(): Uint8Array;
+  /** Serialise live settings, viewport and supplied avatars for the lazy-loaded recording wasm module. */
+  export_record_meta?(): string;
 }
 
 /** The avatar preview of an avatar editor (viewer#182): one avatar spec drawn twice, as always and with AI. */
@@ -140,6 +144,7 @@ export type OptionEffect = 'live' | 'restart';
 export interface GourceWasmModule {
   /** Instantiates the module; takes the `.wasm` URL (or `{ module_or_path }`). */
   default: (init?: unknown) => Promise<unknown>;
+  install_atlas(name: string, width: number, height: number, pixels: Uint8Array): void;
   GourceApp: new (canvas: HTMLCanvasElement) => GourceApp;
   LogParser: new () => LogParser;
   AvatarPreview: new (canvas: HTMLCanvasElement) => AvatarPreview;

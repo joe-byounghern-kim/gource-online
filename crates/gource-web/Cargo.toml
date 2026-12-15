@@ -11,12 +11,18 @@ publish = false
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+default = ["wasm-exports", "record"]
+wasm-exports = []
+record = ["dep:gource-mux"]
+
 [dependencies]
+glam = { workspace = true }
 gource-core = { workspace = true }
 gource-sources = { workspace = true }
 gource-render = { workspace = true }
 gource-render-webgl2 = { workspace = true }
-gource-mux = { workspace = true }
+gource-mux = { workspace = true, optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = { workspace = true }

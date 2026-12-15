@@ -7,7 +7,8 @@
 //! four GLSL ES 3.00 programs (textured, shadow, bloom, text — ports of
 //! `data/shaders/*`), one VAO and growable vertex buffer per stream with
 //! zero-copy uploads, a shared quad index buffer, the sprite textures from
-//! `data/*.png` (decoded at build time) and a canvas-2D glyph atlas. It
+//! `data/*.png` (decoded at build time; the decoration and avatar atlases
+//! installed by the page, [`install_atlas`]) and a canvas-2D glyph atlas. It
 //! recovers from WebGL context loss by recreating every GPU resource.
 //!
 //! It compiles to an empty crate on non-wasm targets so the workspace builds
@@ -35,3 +36,5 @@ mod textures;
 pub use atlas::{FONT_FAMILY, GlyphAtlas};
 #[cfg(target_arch = "wasm32")]
 pub use backend::WebGl2Backend;
+#[cfg(target_arch = "wasm32")]
+pub use textures::{atlas_names, install_atlas};

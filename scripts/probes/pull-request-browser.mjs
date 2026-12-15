@@ -18,11 +18,12 @@ const choices=models.filter(p=>p.area.path!=='/'&&p.association.exact&&p.associa
 choices.sort((a,b)=>b.association.paths.length-a.association.paths.length||a.number-b.number);
 const target=choices[0];assert(target,'Actual code-anchored reviewed merged PR required');
 const checkpoint={number:target.number,path:target.path,created:target.created,before:target.association.time-86400,merge:target.association.time,after:target.association.time+3600,associationPaths:target.association.paths};
-const mime={'.html':'text/html','.js':'text/javascript','.wasm':'application/wasm','.log':'text/plain','.sidecar':'text/plain','.ttf':'font/ttf'};
+const mime={'.mjs':'text/javascript','.png':'image/png','.html':'text/html','.js':'text/javascript','.wasm':'application/wasm','.log':'text/plain','.sidecar':'text/plain','.ttf':'font/ttf'};
 const html=`<!doctype html><meta charset="utf-8"><title>Local PR M0 real engine</title><style>html,body{margin:0;background:#000;width:100%;height:100%;overflow:hidden}canvas{width:100vw;height:100vh;display:block}</style><canvas id="canvas"></canvas><script type="module">
 const p=new URLSearchParams(location.search),module=p.get('baseline')==='1'?'/baseline/gource_web.js':'/wasm/gource_web.js';
 const font=new FontFace('GourceSans','url(/fonts/FreeSans.ttf)');document.fonts.add(await font.load());await document.fonts.ready;
-const {default:init,GourceApp,LogParser}=await import(module);await init();
+const {default:init,GourceApp,LogParser,install_atlas}=await import(module);await init();
+if(install_atlas)await (await import('/png.mjs')).installAtlases({install_atlas},'/avatars.png','/decorations.png');
 const app=new GourceApp(document.querySelector('canvas'));window.app=app;app.resize(innerWidth,innerHeight,1);app.set_fixed_dt(1/60);
 for(const [k,v] of Object.entries({'seconds-per-day':'0.3','disable-auto-skip':'1','camera-mode':'overview','filename-time':'2','font-size':'16','file-font-size':'12','hide':'filenames,usernames'})){app.set_option(k,v);}
 const name=p.get('scenario')||'anchors';
@@ -41,6 +42,8 @@ const server=createServer(async(req,res)=>{
   if(/^\/wasm\/gource_web(?:_bg)?\.(js|wasm)$/.test(p))file=join(scratch,p.slice(1));
   else if(/^\/baseline\/gource_web(?:_bg)?\.(js|wasm)$/.test(p))file=join(scratch,'baseline-wasm',p.split('/').at(-1));
   else if(/^\/data\/(anchors|region|plain)\.(log|sidecar)$/.test(p))file=join(scratch,p.split('/').at(-1));
+  else if(p==='/png.mjs')file=join(root,'packages/viewer/src/engine/png.mjs');
+  else if(['/avatars.png','/decorations.png'].includes(p))file=join(root,'data',p);
   else if(p==='/fonts/FreeSans.ttf')file=join(root,'apps/player/assets/fonts/FreeSans.ttf');
   else{res.writeHead(404).end();return;}
   res.setHeader('Content-Type',mime[extname(file)]||'application/octet-stream');res.end(await readFile(file));

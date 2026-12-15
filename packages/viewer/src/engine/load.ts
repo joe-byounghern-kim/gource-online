@@ -5,6 +5,9 @@
 // have not been built, so `vite build` works without them and the page can
 // say what is missing instead of failing to bundle.
 
+import avatars from '../../../../data/avatars.png?url';
+import decorations from '../../../../data/decorations.png?url';
+import { installAtlases } from './png.mjs';
 import type { AvatarPreview, EngineFactory, GourceWasmModule } from './types';
 
 const modules = import.meta.glob('../wasm/gource_web.js');
@@ -33,7 +36,11 @@ export function loadWasm(): Promise<GourceWasmModule> {
     if (!loader) return Promise.reject(new EngineMissingError());
     wasmPromise = (async () => {
       const mod = (await loader()) as GourceWasmModule;
-      await mod.default();
+      const ready = mod.default();
+      // The parser worker never renders. On the page, fetch both PNGs while
+      // wasm loads and share readiness across playback, preview and recording.
+      if (typeof document === 'undefined') await ready;
+      else await installAtlases(mod, avatars, decorations, ready);
       return mod;
     })();
     wasmPromise.catch(() => {

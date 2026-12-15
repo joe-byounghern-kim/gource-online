@@ -34,11 +34,13 @@ if [[ -n "$want" && "$have" != "$want" ]]; then
   exit 1
 fi
 
-cargo_args=(build -p gource-web --target wasm32-unknown-unknown)
+cargo_args=(build -p gource-web --no-default-features --features wasm-exports --target wasm32-unknown-unknown)
+record_cargo_args=(build -p gource-web-record --target wasm32-unknown-unknown)
 dir=debug
 bindgen_args=(--debug --keep-debug)
 if [[ "$profile" == release ]]; then
   cargo_args+=(--release)
+  record_cargo_args+=(--release)
   dir=release
   bindgen_args=()
 fi
@@ -60,6 +62,21 @@ wasm="$out/gource_web_bg.wasm"
 bytes="$(wc -c < "$wasm" | tr -d ' ')"
 gz="$(gzip -9c "$wasm" | wc -c)"
 awk -v b="$bytes" -v g="$gz" 'BEGIN { printf "==> packages/viewer/src/wasm/gource_web_bg.wasm: %d bytes (%.1f KiB, %.1f KiB gzipped)\n", b, b / 1024, g / 1024 }'
+
+echo "==> cargo ${record_cargo_args[*]}"
+cargo "${record_cargo_args[@]}"
+
+rec_out="$root/packages/viewer/src/wasm-record"
+rm -rf "$rec_out"
+mkdir -p "$rec_out"
+echo "==> wasm-bindgen --target web --out-dir packages/viewer/src/wasm-record"
+wasm-bindgen --target web --out-dir "$rec_out" ${bindgen_args[@]+"${bindgen_args[@]}"} \
+  "$target_dir/wasm32-unknown-unknown/$dir/gource_web_record.wasm"
+
+rec_wasm="$rec_out/gource_web_record_bg.wasm"
+rec_bytes="$(wc -c < "$rec_wasm" | tr -d ' ')"
+rec_gz="$(gzip -9c "$rec_wasm" | wc -c)"
+awk -v b="$rec_bytes" -v g="$rec_gz" 'BEGIN { printf "==> packages/viewer/src/wasm-record/gource_web_record_bg.wasm: %d bytes (%.1f KiB, %.1f KiB gzipped)\n", b, b / 1024, g / 1024 }'
 
 # The crates compiled into the wasm engine travel with it (served as a page
 # file and copied into the npx package by build-cli.sh).

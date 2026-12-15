@@ -59,6 +59,8 @@ export class RecordFeature {
   private readonly host: RecordHost;
   private dialog: RecordDialog | null = null;
   private dialogLoading: Promise<RecordDialog> | null = null;
+  private loadErrorBanner: HTMLElement | null = null;
+  private pendingParams: RecordUrlParams | undefined;
   private logComplete = false;
   private loadPercent: number | null = 0;
   private head = '';
@@ -180,9 +182,42 @@ export class RecordFeature {
       this.button.focus();
       return;
     }
-    const dialog = await this.loadDialog();
-    if (this.disposed) return;
-    await dialog.open(params ?? (this.urlParams && !this.urlParams.open ? this.takeOptionParams() : undefined));
+    const effectiveParams = params ?? this.pendingParams ?? (this.urlParams && !this.urlParams.open ? this.takeOptionParams() : undefined);
+    this.pendingParams = effectiveParams;
+    this.clearLoadError();
+    this.button.setAttribute('aria-busy', 'true');
+    try {
+      const dialog = await this.loadDialog();
+      if (this.disposed) return;
+      await dialog.open(effectiveParams);
+      this.pendingParams = undefined;
+    } catch (err) {
+      if (this.disposed) return;
+      this.showLoadError(err);
+    } finally {
+      this.button.removeAttribute('aria-busy');
+    }
+  }
+
+  private clearLoadError(): void {
+    this.loadErrorBanner?.remove();
+    this.loadErrorBanner = null;
+  }
+
+  private showLoadError(err: unknown): void {
+    this.clearLoadError();
+    const detail = err instanceof Error && err.message ? err.message : 'Check your connection and try again.';
+    const retry = h('button.btn.btn-small', { type: 'button', onclick: () => void this.open() }, 'Try again');
+    const dismiss = h('button.btn.btn-small.btn-ghost', { type: 'button', onclick: () => { this.clearLoadError(); this.button.focus({ preventScroll: true }); } }, 'Dismiss');
+    this.loadErrorBanner = h(
+      'div.record-banner.record-load-error',
+      { role: 'alert' },
+      h('span', {}, `Recording tools did not load. ${detail}`),
+      retry,
+      dismiss,
+    );
+    this.host.root.append(this.loadErrorBanner);
+    retry.focus({ preventScroll: true });
   }
 
   /** `record-*` URL values without `record=1` still prefill the first dialog (REC-3). */
@@ -194,19 +229,24 @@ export class RecordFeature {
 
   private loadDialog(): Promise<RecordDialog> {
     if (this.dialog) return Promise.resolve(this.dialog);
-    this.dialogLoading ??= import('./dialog').then(({ RecordDialog: Dialog }) => {
-      const d = new Dialog(this.host, {
-        head: () => this.head,
-        returnFocus: () => this.button.focus({ preventScroll: true }),
-        runningChanged: (running) => {
-          this.banner.hidden = !running;
-          this.host.setRecording(running);
-        },
+    if (!this.dialogLoading) {
+      this.dialogLoading = import('./dialog').then(({ RecordDialog: Dialog }) => {
+        const d = new Dialog(this.host, {
+          head: () => this.head,
+          returnFocus: () => this.button.focus({ preventScroll: true }),
+          runningChanged: (running) => {
+            this.banner.hidden = !running;
+            this.host.setRecording(running);
+          },
+        });
+        this.host.root.append(d.el);
+        this.dialog = d;
+        return d;
       });
-      this.host.root.append(d.el);
-      this.dialog = d;
-      return d;
-    });
+      this.dialogLoading.catch(() => {
+        this.dialogLoading = null;
+      });
+    }
     return this.dialogLoading;
   }
 
@@ -221,6 +261,7 @@ export class RecordFeature {
     this.unhookPrivate();
     window.removeEventListener('keydown', this.onKey);
     window.removeEventListener('resize', this.onResize);
+    this.clearLoadError();
     this.dialog?.dispose();
     this.dialog = null;
   }

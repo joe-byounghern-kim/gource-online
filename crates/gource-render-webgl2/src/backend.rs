@@ -402,6 +402,13 @@ impl Backend for WebGl2Backend {
             return Ok(stats);
         };
 
+        // Atlases the page installed since the last frame (`install_atlas`).
+        let atlas_bytes = res.textures.sync_atlases(gl)?;
+        if atlas_bytes > 0 {
+            stats.uploaded_bytes += atlas_bytes;
+            self.state.texture = None;
+        }
+
         let [r, g, b, a] = frame.clear_colour.map(clear_level);
         gl.clear_color(r, g, b, a);
         gl.clear(Gl::COLOR_BUFFER_BIT);
