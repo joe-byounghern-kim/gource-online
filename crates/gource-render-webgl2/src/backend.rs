@@ -14,8 +14,8 @@ use gource_render::{
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{
-    Event, HtmlCanvasElement, WebGl2RenderingContext as Gl, WebGlContextAttributes,
-    WebGlPowerPreference,
+    Event, HtmlCanvasElement, ImageBitmap, WebGl2RenderingContext as Gl, WebGlContextAttributes,
+    WebGlPowerPreference, WebGlTexture,
 };
 
 use crate::atlas::GlyphAtlas;
@@ -31,6 +31,9 @@ struct Resources {
     bloom: VertexStream,
     text: VertexStream,
     textures: Textures,
+    /// Background image textures by slot, uploaded on first use from
+    /// [`WebGl2Backend::backgrounds`].
+    backgrounds: Vec<Option<WebGlTexture>>,
 }
 
 impl Resources {
@@ -42,6 +45,7 @@ impl Resources {
             bloom: VertexStream::new(gl, BLOOM_LAYOUT, &indices)?,
             text: VertexStream::new(gl, QUAD_LAYOUT, &indices)?,
             textures: Textures::new(gl)?,
+            backgrounds: Vec::new(),
             programs,
             indices,
         })
@@ -134,6 +138,9 @@ pub struct WebGl2Backend {
     events: ContextEvents,
     state: StateCache,
     size: [u32; 2],
+    /// Background images by slot (viewer#232), kept so that a restored
+    /// context can upload them again.
+    backgrounds: Vec<Option<ImageBitmap>>,
     /// GL errors reported to the console so far (debug builds).
     #[cfg(debug_assertions)]
     gl_errors: u32,
@@ -166,6 +173,7 @@ impl WebGl2Backend {
             res: None,
             state: StateCache::default(),
             size: [canvas.width(), canvas.height()],
+            backgrounds: Vec::new(),
             #[cfg(debug_assertions)]
             gl_errors: 0,
             gl,
@@ -199,6 +207,82 @@ impl WebGl2Backend {
     /// eviction count.
     pub fn reset_glyphs(&mut self) {
         self.atlas.reset();
+    }
+
+    /// Hold `image` in background slot `slot` (`None` empties it); it is
+    /// uploaded when a frame first draws [`TextureId::Background`]`(slot)`.
+    /// The page decodes it without premultiplied alpha.
+    pub fn set_background(&mut self, slot: u8, image: Option<ImageBitmap>) {
+        let i = slot as usize;
+        if self.backgrounds.len() <= i {
+            self.backgrounds.resize(i + 1, None);
+        }
+        self.backgrounds[i] = image;
+        if let Some(res) = self.res.as_mut()
+            && let Some(Some(texture)) = res.backgrounds.get_mut(i).map(Option::take)
+        {
+            self.gl.delete_texture(Some(&texture));
+        }
+        if self.state.texture == Some(TextureId::Background(slot)) {
+            self.state.texture = None;
+        }
+    }
+
+    /// The images [`WebGl2Backend::set_background`] holds, by slot.
+    pub fn background_images(&self) -> &[Option<ImageBitmap>] {
+        &self.backgrounds
+    }
+
+    /// The texture of background slot `slot`, uploaded now if needed;
+    /// `None` when the slot holds no image.
+    fn background_texture(
+        gl: &Gl,
+        res: &mut Resources,
+        images: &[Option<ImageBitmap>],
+        slot: u8,
+        stats: &mut BackendStats,
+    ) -> Result<Option<WebGlTexture>, JsValue> {
+        let i = slot as usize;
+        let Some(Some(image)) = images.get(i) else {
+            return Ok(None);
+        };
+        if res.backgrounds.len() <= i || res.backgrounds[i].is_none() {
+            // A closed bitmap (the page replaced it while a recorder still
+            // held it) reads as 0x0: draw nothing rather than fail the frame.
+            if image.width() == 0 || image.height() == 0 {
+                return Ok(None);
+            }
+        }
+        if res.backgrounds.len() <= i {
+            res.backgrounds.resize(i + 1, None);
+        }
+        if let Some(texture) = &res.backgrounds[i] {
+            return Ok(Some(texture.clone()));
+        }
+        let texture = gl
+            .create_texture()
+            .ok_or_else(|| JsValue::from_str("createTexture failed"))?;
+        gl.bind_texture(Gl::TEXTURE_2D, Some(&texture));
+        gl.tex_image_2d_with_u32_and_u32_and_image_bitmap(
+            Gl::TEXTURE_2D,
+            0,
+            Gl::RGBA as i32,
+            Gl::RGBA,
+            Gl::UNSIGNED_BYTE,
+            image,
+        )?;
+        gl.generate_mipmap(Gl::TEXTURE_2D);
+        gl.tex_parameteri(
+            Gl::TEXTURE_2D,
+            Gl::TEXTURE_MIN_FILTER,
+            Gl::LINEAR_MIPMAP_LINEAR as i32,
+        );
+        gl.tex_parameteri(Gl::TEXTURE_2D, Gl::TEXTURE_MAG_FILTER, Gl::LINEAR as i32);
+        gl.tex_parameteri(Gl::TEXTURE_2D, Gl::TEXTURE_WRAP_S, Gl::CLAMP_TO_EDGE as i32);
+        gl.tex_parameteri(Gl::TEXTURE_2D, Gl::TEXTURE_WRAP_T, Gl::CLAMP_TO_EDGE as i32);
+        stats.uploaded_bytes += image.width() * image.height() * 4;
+        res.backgrounds[i] = Some(texture.clone());
+        Ok(Some(texture))
     }
 
     fn create_resources(&mut self) -> Result<(), JsValue> {
@@ -240,6 +324,20 @@ impl WebGl2Backend {
         let gl = &self.gl;
         let Some(res) = self.res.as_mut() else {
             return Ok(());
+        };
+        // A background slot without an image draws nothing.
+        let background = match cmd.texture {
+            TextureId::Background(slot) => {
+                match Self::background_texture(gl, res, &self.backgrounds, slot, stats)? {
+                    Some(texture) => {
+                        // the upload may have bound it
+                        self.state.texture = None;
+                        Some(texture)
+                    }
+                    None => return Ok(()),
+                }
+            }
+            _ => None,
         };
         let stream = res.stream(cmd.stream);
         let end = u64::from(cmd.first_quad) + u64::from(cmd.quad_count);
@@ -323,6 +421,9 @@ impl WebGl2Backend {
                     TextureId::Glyphs => &t.glyphs,
                     TextureId::Deco => &t.deco,
                     TextureId::Avatar => &t.avatar,
+                    TextureId::Background(_) => background
+                        .as_ref()
+                        .expect("a background command has its texture"),
                 };
                 gl.bind_texture(Gl::TEXTURE_2D, Some(texture));
                 self.state.texture = Some(cmd.texture);

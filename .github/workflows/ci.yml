@@ -91,6 +91,8 @@ jobs:
         with:
           save-if: ${{ github.event_name == 'push' }}
       - run: cargo test --workspace --locked
+      - name: Core suite with file sleeping forced on (#234)
+        run: cargo test -p gource-core --locked --features force-file-sleep
       - name: Peak runner memory
         if: always()
         run: |

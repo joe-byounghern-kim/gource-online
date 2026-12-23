@@ -154,6 +154,37 @@ impl ZoomCamera {
         self.dest.z = -distance;
     }
 
+    /// Port-only (`repo-areas`, viewer#232): `adjust`, fitting both sides
+    /// of `bounds` into the view. Gource's `adjust` divides the height by
+    /// the aspect ratio on a portrait display, but the vertical-FOV
+    /// projection narrows the width there instead, so a wide box overflows
+    /// the sides; this fits the width at `aspect × toa` and the height at
+    /// `toa`. The crop settings still pick one side.
+    pub(crate) fn adjust_fit(&mut self, bounds: &Bounds2D, aspect_ratio: f32, settings: &Settings) {
+        let centre = bounds.centre();
+        self.dest.x = centre.x;
+        self.dest.y = centre.y;
+
+        let width = bounds.width() * self.padding;
+        let height = bounds.height() * self.padding;
+        let toa = (libm::tan((self.fov * 0.5) as f64 * DEGREES_TO_RADIANS) * 2.0) as f32;
+        let aspect = if aspect_ratio > 0.0 {
+            aspect_ratio
+        } else {
+            1.0
+        };
+        let by_width = width / (aspect * toa);
+        let by_height = height / toa;
+        let distance = if settings.crop_vertical {
+            by_width
+        } else if settings.crop_horizontal {
+            by_height
+        } else {
+            cpp_max(by_width, by_height)
+        };
+        self.dest.z = -distance.clamp(self.min_distance, self.max_distance);
+    }
+
     /// `setDistance(distance)`.
     pub(crate) fn set_distance(&mut self, distance: f32) {
         self.dest.z = -distance;

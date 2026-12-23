@@ -146,6 +146,7 @@ test('ai_stats() matches the sample and the panel lists every agent as text', as
   expect(stats.played.commits).toBe(0);
 
   await page.getByRole('button', { name: 'Settings' }).click();
+  await page.locator('.panel-more > summary').click();
   const section = page.locator('#control-panel [data-section="style"]');
   await section.locator('> summary').click();
   for (const [id, n] of want.agents) {
@@ -165,6 +166,7 @@ test('a bad rule shows its code and line and keeps the scene; presets are valid 
   await stepToDecorated(page);
 
   await page.getByRole('button', { name: 'Settings' }).click();
+  await page.locator('.panel-more > summary').click();
   const section = page.locator('#control-panel [data-section="style"]');
   await section.locator('> summary').click();
   const rules = section.locator('#opt-user-style');

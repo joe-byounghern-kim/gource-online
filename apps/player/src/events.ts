@@ -6,7 +6,7 @@
 // and that page decides whether to count it. With no such page (a link opened on its own,
 // `npx gource-online`) nothing goes anywhere. The player makes no request for it.
 
-import { parsePlayerMessage, playerMessage, sizeBucket, type AnalyticsEvent, type PropValue } from '@gource-online/protocol';
+import { parsePlayerMessage, playerMessage, sizeBucket, type AnalyticsEvent, type PlayerMessage, type PropValue } from '@gource-online/protocol';
 import type { EngineStatus } from '@gource-online/viewer';
 
 export type Track = (event: AnalyticsEvent, props?: Record<string, PropValue>) => void;
@@ -17,6 +17,8 @@ const FPS_EVERY_MS = 500;
 
 export interface SenderEvents {
   track: Track;
+  /** The replay on screen reached its end (`replay-ended`). */
+  ended(): void;
   /** From now on only `origin`, one of the allowed ones, hears the events: the origin a handoff came from. */
   only(origin: string): void;
 }
@@ -28,19 +30,20 @@ export interface SenderEvents {
  */
 export function senderEvents(sender: Window | null, senders: readonly string[]): SenderEvents {
   let targets = sender ? senders : [];
-  return {
-    track: (event, props = {}) => {
-      const message = playerMessage({ type: 'event', event, props });
-      const parsed = parsePlayerMessage(message);
-      if (!sender || !parsed || !('message' in parsed)) return;
-      for (const origin of targets) {
-        try {
-          sender.postMessage(message, origin);
-        } catch {
-          // A page that is gone hears nothing; playback goes on.
-        }
+  const post = (message: PlayerMessage) => {
+    const parsed = parsePlayerMessage(message);
+    if (!sender || !parsed || !('message' in parsed)) return;
+    for (const origin of targets) {
+      try {
+        sender.postMessage(message, origin);
+      } catch {
+        // A page that is gone hears nothing; playback goes on.
       }
-    },
+    }
+  };
+  return {
+    track: (event, props = {}) => post(playerMessage({ type: 'event', event, props })),
+    ended: () => post(playerMessage({ type: 'replay-ended' })),
     only: (origin) => {
       if (targets.includes(origin)) targets = [origin];
     },

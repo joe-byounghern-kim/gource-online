@@ -29,9 +29,13 @@ use crate::pr_style;
 use crate::pull_request::PrNode;
 use crate::user::RUser;
 use crate::view::{
-    ActionView, AvatarView, DirView, ExtensionCount, FileView, FontRole, LabelAnchor, LabelView,
-    SceneView, TextBoxView, TextRange, UserTexture, UserView,
+    ActionView, AreaView, AvatarView, DirView, ExtensionCount, FileView, FontRole, LabelAnchor,
+    LabelView, SceneView, TextBoxView, TextRange, UserTexture, UserView,
 };
+
+/// repo-areas: how far an area's name sits inside its rectangle's top-left
+/// corner, in world units.
+const AREA_LABEL_INSET: f32 = 12.0;
 
 impl Simulation {
     /// `Gource::mousetrace`: Gource's approximate unprojection of the mouse
@@ -210,7 +214,7 @@ impl Simulation {
         self.tree.check_frustum(&frustum);
 
         self.extract_tree(view);
-        self.extract_users(view);
+        self.extract_users(log, view);
         self.extract_hud(log, view, textbox_lines);
 
         self.mousemoved = false;
@@ -221,17 +225,60 @@ impl Simulation {
         self.cursor_dt = 0.0;
     }
 
+    /// Debug builds: a sleeping file's disc from its record is the one the
+    /// file itself gives, and the file would have no label.
+    #[cfg(debug_assertions)]
+    fn check_sleeper_view(
+        &self,
+        f: crate::file::FileId,
+        dir_pos: Vec2,
+        disc: &FileView,
+        file_names: bool,
+    ) {
+        let file = &self.tree.files[f];
+        let bits = |v: Vec2| v.to_array().map(f32::to_bits);
+        assert!(!file.is_hidden(), "a sleeping file is hidden");
+        assert!(self.pr_node_for_file(f).is_none());
+        assert!(self.pr_flash_age_for_file(f).is_none());
+        assert_eq!(
+            bits(disc.pos),
+            bits(file.pawn.pos + dir_pos),
+            "sleeping file moved"
+        );
+        assert_eq!(bits(disc.size), bits(file.pawn.dims));
+        assert_eq!(
+            disc.colour.to_array().map(f32::to_bits),
+            file.colour().to_array().map(f32::to_bits),
+            "sleeping file's colour"
+        );
+        assert_eq!(disc.alpha.to_bits(), file.alpha().to_bits());
+        assert!(
+            !(file_names && !file.pawn.selected && file.label_alpha().is_some()),
+            "a sleeping file with a label"
+        );
+    }
+
     /// Dirs (edges, bloom), files and their labels in tree pre-order.
     fn extract_tree(&mut self, view: &mut SceneView) {
         let s = &self.settings;
         let hide_tree = s.hide_tree;
-        let hide_root = s.hide_root;
+        // repo-areas: while the areas are the root's children no edge ties
+        // one to the root, and the root's glow, as wide as every area
+        // together, stays off (with a deeper root the tree is Gource's own)
+        let repo_areas = s.repo_areas;
+        let areas_split = repo_areas && self.tree.dirs[self.tree.root()].abspath == "/";
+        let hide_root = s.hide_root || areas_split;
         let hide_bloom = s.hide_bloom;
         let hide_files = s.hide_files;
         let file_names = !(s.hide_filenames || s.hide_files);
         let dir_names = !s.hide_dirnames;
         let dir_colour = s.dir_colour;
         let filename_colour = s.filename_colour;
+
+        // A sleeping file's disc comes from its directory's record (#234),
+        // unless a merge flash may tint it
+        let sleeper_views = s.hide_pull_requests || self.pr_receipts.is_empty();
+        let file_dims = crate::file::file_dims();
 
         let mut stack = std::mem::take(&mut self.scratch_stack);
         stack.clear();
@@ -263,7 +310,10 @@ impl Simulation {
                 in_frustum: node.in_frustum,
                 visible,
                 draw_edge: !hide_tree && has_parent && (!hide_root || has_grandparent) && chain,
-                draw_bloom: node.in_frustum && visible && !hide_bloom,
+                draw_bloom: node.in_frustum
+                    && visible
+                    && !hide_bloom
+                    && !(areas_split && !has_parent),
             });
 
             // drawNames: the dir name ...
@@ -271,9 +321,22 @@ impl Simulation {
                 && visible
                 && let Some(alpha) = node.name_alpha(&self.settings)
             {
-                let text = view.push_text(&node.path_token);
+                // repo-areas: an area's name (its top-level directory, not
+                // a path-compressed node's token) sits in its cell's top-left
+                // corner, not on the hidden edge to the root
+                let slot = areas_split
+                    .then(|| tree.areas.slot_of(d))
+                    .flatten()
+                    .filter(|_| has_parent);
+                let text = view
+                    .push_text(slot.map_or(node.path_token.as_str(), |slot| tree.areas.name(slot)));
+                let anchor = slot.map_or(LabelAnchor::Dir { dir: index }, |slot| {
+                    LabelAnchor::WorldTopLeft {
+                        pos: slot.rect().0 + Vec2::splat(AREA_LABEL_INSET),
+                    }
+                });
                 view.labels.push(LabelView {
-                    anchor: LabelAnchor::Dir { dir: index },
+                    anchor,
                     text,
                     font: FontRole::DirName,
                     colour: dir_colour.extend(alpha),
@@ -282,7 +345,24 @@ impl Simulation {
 
             // ... then the files (updateFilesVBO and the file names)
             if node.in_frustum {
-                for &f in &node.files {
+                for (i, &f) in node.files.iter().enumerate() {
+                    if sleeper_views
+                        && let Some((pos, colour)) =
+                            node.sleepers.get(i).and_then(|sl| sl.plain_view())
+                    {
+                        let disc = FileView {
+                            pos: pos + node.pos,
+                            size: file_dims,
+                            colour,
+                            alpha: 1.0,
+                        };
+                        #[cfg(debug_assertions)]
+                        self.check_sleeper_view(f, node.pos, &disc, file_names);
+                        if !hide_files {
+                            view.files.push(disc);
+                        }
+                        continue;
+                    }
                     let file = &tree.files[f];
                     if file.is_hidden() {
                         continue;
@@ -371,6 +451,39 @@ impl Simulation {
 
         stack.clear();
         self.scratch_stack = stack;
+
+        if repo_areas {
+            let root = self.tree.root();
+            for i in 0..self.tree.areas.slots.len() {
+                let slot = self.tree.areas.slots[i].clone();
+                let slot = &slot;
+                // a seek can drop nodes before the next layout
+                if !self.tree.dirs.contains(slot.dir) {
+                    continue;
+                }
+                let area_name = self.tree.areas.name(slot);
+                let name = view.push_text(area_name);
+                let (min, max) = slot.rect();
+                view.areas.push(AreaView { name, min, max });
+                // the root has no name of its own: while the whole tree is
+                // one area, it is named in the cell's corner like the others
+                if slot.dir == root
+                    && !areas_split
+                    && dir_names
+                    && self.tree.is_visible(root)
+                    && let Some(alpha) = self.tree.dirs[root].area_name_alpha(s)
+                {
+                    view.labels.push(LabelView {
+                        anchor: LabelAnchor::WorldTopLeft {
+                            pos: min + Vec2::splat(AREA_LABEL_INSET),
+                        },
+                        text: name,
+                        font: FontRole::DirName,
+                        colour: dir_colour.extend(alpha),
+                    });
+                }
+            }
+        }
     }
 
     /// What is drawn over `user`'s graphic for its avatar: nothing with
@@ -407,7 +520,7 @@ impl Simulation {
 
     /// Users, action beams and user names (incl. the selected user and file
     /// names drawn last).
-    fn extract_users(&mut self, view: &mut SceneView) {
+    fn extract_users(&mut self, log: &EventLog, view: &mut SceneView) {
         let decorate = !self.settings.hide_decorations && !self.settings.hide_users;
         if decorate {
             self.update_user_styles();
@@ -460,7 +573,7 @@ impl Simulation {
                     continue;
                 }
                 if let Some((colour, alpha)) = user.name_label(s) {
-                    let text = view.push_text(user.name());
+                    let text = pr_text(view, format_args!("{}", log.display_name(user.log_id)));
                     view.labels.push(LabelView {
                         anchor: LabelAnchor::WorldCentredAbove {
                             pos: user.label_anchor(),
@@ -478,7 +591,7 @@ impl Simulation {
             && let Some(user) = self.users.get(u)
             && let Some((colour, alpha)) = user.name_label(s)
         {
-            let text = view.push_text(user.name());
+            let text = pr_text(view, format_args!("{}", log.display_name(user.log_id)));
             view.labels.push(LabelView {
                 anchor: LabelAnchor::WorldCentredAbove {
                     pos: user.label_anchor(),
@@ -580,7 +693,7 @@ impl Simulation {
                 let visual = pr_style::appearance(s.pull_request_style, proposal, self.runtime);
                 textbox_lines.push(pr_text(
                     view,
-                    format_args!("Owner: {}", log.str(proposal.owner)),
+                    format_args!("Owner: {}", log.display_name(proposal.owner)),
                 ));
                 textbox_lines.push(pr_text(
                     view,
@@ -588,12 +701,12 @@ impl Simulation {
                 ));
                 textbox_lines.push(pr_text(
                     view,
-                    format_args!("Last actor: {}", log.str(proposal.actor)),
+                    format_args!("Last actor: {}", log.display_name(proposal.actor)),
                 ));
                 if let Some(target) = proposal.target {
                     textbox_lines.push(pr_text(
                         view,
-                        format_args!("Requested: {}", log.str(target)),
+                        format_args!("Requested: {}", log.display_name(target)),
                     ));
                 }
                 textbox_lines.push(pr_text(
@@ -615,7 +728,10 @@ impl Simulation {
                 pos: self.mousepos,
             });
         } else if let Some(user) = hover_user {
-            textbox_lines.push(view.push_text(user.name()));
+            textbox_lines.push(pr_text(
+                view,
+                format_args!("{}", log.display_name(user.log_id)),
+            ));
             if user.attr_set != 0
                 && let Some(line) = self.write_assist_line(user.attr_set, view)
             {
@@ -705,7 +821,8 @@ fn pr_label_anchor(
     )
 }
 
-// Write into the warmed frame store rather than allocating intermediate strings.
+// Write into the warmed frame store rather than allocating intermediate strings
+// (PR lines and people's names, which may be drawn as a label: `crate::names`).
 fn pr_text(view: &mut SceneView, args: std::fmt::Arguments<'_>) -> TextRange {
     let start = view.text.len() as u32;
     view.text

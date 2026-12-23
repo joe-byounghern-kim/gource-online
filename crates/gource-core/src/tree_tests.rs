@@ -754,3 +754,63 @@ fn extreme_elasticity_keeps_the_layout_finite() {
         }
     }
 }
+
+/// A quadtree candidate the walk did not number (its parent link
+/// stays, its parent's child list drops it) takes the fallback branch of the
+/// records path; that must push and count as the node path does.
+#[test]
+fn unnumbered_candidates_push_as_the_node_path_does() {
+    use std::sync::atomic::Ordering;
+    type Frames = Vec<(i32, Vec<(String, u32, u32)>)>;
+    fn run(slow: bool, areas: bool) -> Frames {
+        let mut s = settings();
+        s.repo_areas = areas;
+        let mut tree = DirTree::new(&s);
+        for path in [
+            "/a/b/x.c",
+            "/a/y.c",
+            "/a/b/c/z.c",
+            "/ab/q.c",
+            "/src/m.c",
+            "/src/n/o.c",
+            "/src/n/p/q.c",
+            "/src/n/p/r/s.c",
+            "/src/w/v.c",
+            "/k/l/m/n.c",
+            "/k/z.c",
+            "/top.c",
+        ] {
+            add_touched(&mut tree, path, 1);
+        }
+        tree.slow_forces = slow;
+        let mut scratch = Vec::new();
+        for _ in 0..20 {
+            step(&mut tree, 1.0 / 60.0, &s, &mut scratch);
+        }
+        // orphan /src/n/ (and with it /src/n/p/, /src/n/p/r/)
+        let src = dir(&tree, "/src/");
+        let n = dir(&tree, "/src/n/");
+        tree.dirs[src].children.retain(|&c| c != n);
+        let mut out = Vec::new();
+        for _ in 0..40 {
+            step(&mut tree, 1.0 / 60.0, &s, &mut scratch);
+            let mut rows: Vec<(String, u32, u32)> = tree
+                .dirs
+                .iter()
+                .map(|(_, d)| (d.abspath.clone(), d.pos.x.to_bits(), d.pos.y.to_bits()))
+                .collect();
+            rows.sort();
+            out.push((tree.dir_inner_loops, rows));
+        }
+        out
+    }
+    for areas in [false, true] {
+        let before = crate::dirnode::FALLBACK_HITS.load(Ordering::Relaxed);
+        let fast = run(false, areas);
+        let hits = crate::dirnode::FALLBACK_HITS.load(Ordering::Relaxed) - before;
+        let slow = run(true, areas);
+        assert!(hits > 0, "fallback not reached (areas {areas})");
+        assert!(fast.last().unwrap().0 > 0, "no candidates");
+        assert_eq!(fast, slow, "areas {areas}");
+    }
+}

@@ -96,6 +96,7 @@ test('a shared link previews by the page\'s own tags: the hosted site\'s name an
 
 test('the npx command is pinned to the build\'s version, with no floating fallback', () => {
   expect(CLI_VERSION).toBe('');
-  expect(npxCommand('0.2.0-beta.2')).toBe('npx --offline -y gource-online@0.2.0-beta.2 --no-open "/path/to/my repo"');
-  expect(npxCommand()).toBe('');
+  expect(npxCommand(false, '0.2.0-beta.2')).toContain('npx --ignore-scripts gource-online@0.2.0-beta.2 "$r"');
+  expect(npxCommand(true, '0.2.0-beta.2')).toContain('npx.cmd --ignore-scripts gource-online@0.2.0-beta.2 $r');
+  expect(npxCommand(false)).toBeNull();
 });

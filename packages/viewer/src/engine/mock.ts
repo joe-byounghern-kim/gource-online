@@ -120,6 +120,9 @@ export class MockEngine implements GourceApp {
   private completedPasses = 0;
   private eligible = true;
   private simTime = 0;
+  /** Live mode: the clock's floor, unix seconds (viewer#252). */
+  private liveFloor: number | null = null;
+  private fileCap = 0;
   private lastNow = -1;
   private files = new Map<string, MockFile>();
   private users = new Map<string, MockUser>();
@@ -133,6 +136,7 @@ export class MockEngine implements GourceApp {
   private fixedDt = 0;
   private ticks = 0;
   private freed = false;
+  private readonly backgrounds = new Map<string, ImageBitmap>();
 
   constructor(canvas: HTMLCanvasElement) {
     const ctx = canvas.getContext('2d');
@@ -176,9 +180,14 @@ export class MockEngine implements GourceApp {
   append_batch(batch: Uint8Array): void {
     this.record('append_batch', [batch.byteLength]);
     const text = this.decoder.decode(batch);
+    // A malformed or empty line ends the commit in progress, as in Gource.
+    let boundary = false;
     for (const line of text.split('\n')) {
       const parts = line.split('|');
-      if (parts.length < 4) continue;
+      if (parts.length < 4) {
+        boundary = true;
+        continue;
+      }
       const time = Number(parts[0]);
       const user = parts[1]!;
       const action = parts[2]!;
@@ -186,10 +195,11 @@ export class MockEngine implements GourceApp {
       if (!Number.isFinite(time) || !/^[AMD]$/.test(action)) continue;
       const last = this.commits[this.commits.length - 1];
       const ai = parseMockCredits(parts[5] ?? '');
-      if (last && last.time === time && last.user === user) {
+      if (last && !boundary && last.time === time && last.user === user) {
         last.changes.push({ action, path });
         if (last.ai.length === 0) last.ai = ai;
       } else this.commits.push({ time, user, changes: [{ action, path }], ai });
+      boundary = false;
     }
     if (this.simTime === 0 && this.commits.length > 0) this.simTime = this.commits[0]!.time;
   }
@@ -208,6 +218,15 @@ export class MockEngine implements GourceApp {
     if (!/^v:[12](,|$)/.test(spec) || this.suppliedAvatars.has(name) || this.suppliedAvatars.size >= 4096) return false;
     this.suppliedAvatars.set(name, spec);
     return true;
+  }
+
+  set_live_clock(floor: number): void {
+    this.liveFloor = Number.isNaN(floor) ? null : Math.floor(floor);
+  }
+
+  set_file_cap(cap: number): void {
+    this.record('set_file_cap', [cap]);
+    this.fileCap = Math.max(0, Math.floor(cap));
   }
 
   frame(now_ms: number): void {
@@ -247,10 +266,13 @@ export class MockEngine implements GourceApp {
     // `auto`: the placeholder plays at Gource's own speed.
     const secondsPerDay = Math.max(this.num('seconds-per-day') || MOCK_SECONDS_PER_DAY, 0.01);
     const scale = Math.max(this.num('time-scale'), 0.01);
-    this.simTime += (dt * scale * 86400) / secondsPerDay;
     const next = this.commits[this.played];
     const skip = this.num('auto-skip-seconds');
-    if (next && skip > 0 && next.time - this.simTime > (skip * 86400) / secondsPerDay) {
+    if (this.liveFloor !== null) {
+      // Live: the clock follows the floor and never goes back; no auto-skip.
+      if (this.simTime > 0) this.simTime = Math.max(this.simTime, this.liveFloor);
+    } else this.simTime += (dt * scale * 86400) / secondsPerDay;
+    if (this.liveFloor === null && next && skip > 0 && next.time - this.simTime > (skip * 86400) / secondsPerDay) {
       this.simTime = next.time;
     }
     while (this.played < this.commits.length && this.commits[this.played]!.time <= this.simTime) {
@@ -304,6 +326,12 @@ export class MockEngine implements GourceApp {
         });
       }
       const file = this.files.get(change.path);
+      if (file && this.fileCap > 0) {
+        // The display cap: the map's order is the order files were last touched.
+        this.files.delete(change.path);
+        this.files.set(change.path, file);
+        while (this.files.size > this.fileCap) this.files.delete(this.files.keys().next().value!);
+      }
       if (file) {
         file.touched = 1;
         user.tx = file.x + 40;
@@ -343,6 +371,12 @@ export class MockEngine implements GourceApp {
     ctx.fillStyle = `#${this.opt('background-colour')}`;
     ctx.fillRect(0, 0, w, h);
     if (w === 0 || h === 0) return;
+    const view = this.backgrounds.get('');
+    if (view) {
+      // cover, as the engine draws it
+      const s = Math.max(w / view.width, h / view.height);
+      ctx.drawImage(view, (w - view.width * s) / 2, (h - view.height * s) / 2, view.width * s, view.height * s);
+    }
 
     const scale = this.dpr * this.zoom * Math.min(w, h) / (this.dpr * 520);
     ctx.setTransform(scale, 0, 0, scale, w / 2, h / 2);
@@ -575,6 +609,31 @@ export class MockEngine implements GourceApp {
 
   camera_focus(): string {
     return this.focus;
+  }
+
+  set_background_image(key: string, image: ImageBitmap): void {
+    this.record('set_background_image', [key, image.width, image.height]);
+    if (key.includes('/') || (!this.backgrounds.has(key) && this.backgrounds.size >= 33)) throw new Error('invalid background image');
+    this.backgrounds.set(key, image);
+  }
+
+  clear_background_image(key: string): void {
+    this.record('clear_background_image', [key]);
+    this.backgrounds.delete(key);
+  }
+
+  background_image_keys(): string[] {
+    return [...this.backgrounds.keys()];
+  }
+
+  area_names(): string[] {
+    if (this.opt('repo-areas') !== 'true') return [];
+    const names = new Set<string>();
+    for (const path of this.files.keys()) {
+      const parts = path.replace(/^\//, '').split('/');
+      if (parts.length > 1) names.add(parts[0]!);
+    }
+    return [...names];
   }
 
   restart(): void {

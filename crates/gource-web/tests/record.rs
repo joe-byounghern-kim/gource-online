@@ -145,6 +145,9 @@ fn historical_pr_context_wins_shared_file_limit_during_preparation() {
         )
         .unwrap();
         let mut reference = d.setup().new_simulation(&log);
+        assert!(reference.file_sleep_skips(), "recording sleeps by default");
+        // the reference runs every file's logic (#234)
+        reference.disable_file_sleep();
         reference.reconstruct_start_position(&log);
         while reference.settle() {}
         let cursor = reference.commit_cursor();
@@ -226,6 +229,9 @@ fn sliced_preparation_preserves_equal_timestamp_boundaries_pr_context_and_loop_c
             ];
             let mut d = driver(&log, &pairs).unwrap();
             let mut reference = d.setup().new_simulation(&log);
+            assert!(reference.file_sleep_skips(), "recording sleeps by default");
+            // the reference runs every file's logic (#234)
+            reference.disable_file_sleep();
             reference.reconstruct_start_position(&log);
             while reference.settle() {}
             d.begin_recording();
@@ -279,6 +285,9 @@ fn sliced_prefix_matches_synchronous_seek_on_fixture_histories() {
                     }
                 };
                 let mut reference = d.setup().new_simulation(&log);
+                assert!(reference.file_sleep_skips(), "recording sleeps by default");
+                // the reference runs every file's logic (#234)
+                reference.disable_file_sleep();
                 reference.reconstruct_start_position(&log);
                 while reference.settle() {}
                 d.begin_recording();

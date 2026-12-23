@@ -37,6 +37,7 @@ same event stream, time steps and seed it produces the same scene everywhere, na
 | `view.rs`, `view_hash.rs` | The per-frame scene snapshot handed to the renderer, and a fingerprint of it for parity tests |
 | `agents.rs`, `sim/attr.rs`, `style.rs` | AI co-authors: the agent table, attribution counts and the contributor style rules |
 | `pull_request.rs`, `pr_style.rs` | Pull requests as events in the same stream |
+| `names.rs` | Pseudonymous and hash-shaped author names drawn as numbered labels ("Contributor #1", "Unknown user #1"; viewer#233) |
 
 ## Tests against the C++
 

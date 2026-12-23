@@ -63,6 +63,7 @@ use std::collections::BTreeMap;
 
 use glam::{Vec2, Vec3};
 
+use crate::areas::Areas;
 use crate::arena::Arena;
 use crate::bounds::Bounds2D;
 use crate::file::FILE_DIAMETER;
@@ -71,6 +72,7 @@ use crate::hash::stream_key;
 use crate::quadtree::QuadTree;
 use crate::rand::RandStream;
 use crate::settings::Settings;
+use crate::sleep::FileSleep;
 
 pub(crate) use crate::dirnode::{DirId, DirNode, TourEntry};
 pub(crate) use crate::file::{FileId, RFile};
@@ -137,14 +139,27 @@ pub(crate) struct DirTree {
     pub(crate) dir_inner_loops: i32,
     pub(crate) force_stamp: u32,
     /// [`DirTree::number_tree`]'s stamp, and whether this frame's numbering
-    /// covers the tree consistently.
+    /// covers the tree consistently. While it is set, the records also hold
+    /// every numbered node's current position, radius and area: whoever
+    /// moves nodes under a numbering clears it or calls
+    /// [`DirTree::refresh_force_records`] before the next overlap pass.
     pub(crate) tour_stamp: u32,
     pub(crate) tour_valid: bool,
+    /// Tests only: the overlap pass reads the nodes, not the numbered
+    /// records (the reference for the records).
+    #[cfg(test)]
+    pub(crate) slow_forces: bool,
     pub(crate) tour: Vec<TourEntry>,
     pub(crate) scratch_tour: Vec<(DirId, usize)>,
     /// See [`DirTree::begin_bulk`].
     pub(crate) bulk: bool,
     scratch_dirs: Vec<DirId>,
+    /// `repo-areas` (from the settings at the last update) and its layout.
+    pub(crate) areas_on: bool,
+    pub(crate) areas: Areas,
+    /// File sleeping, in shadow or skip mode (off unless enabled), see
+    /// [`crate::sleep`].
+    pub(crate) sleep: Option<Box<FileSleep>>,
 }
 
 impl DirTree {
@@ -165,10 +180,15 @@ impl DirTree {
             force_stamp: 0,
             tour_stamp: 0,
             tour_valid: false,
+            #[cfg(test)]
+            slow_forces: false,
             tour: Vec::new(),
             scratch_tour: Vec::new(),
             bulk: false,
             scratch_dirs: Vec::new(),
+            areas_on: settings.repo_areas,
+            areas: Areas::default(),
+            sleep: cfg!(feature = "force-file-sleep").then(|| Box::new(FileSleep::skipping())),
         };
         tree.root = tree.new_dir("/");
         tree
@@ -190,6 +210,11 @@ impl DirTree {
         self.overlap_rng
             .rewind(settings.hash_seed as u64, OVERLAP_RNG_KEY);
         self.dir_inner_loops = 0;
+        self.areas.clear();
+        self.areas_on = settings.repo_areas;
+        if let Some(s) = self.sleep.as_deref_mut() {
+            s.clear();
+        }
         self.root = self.new_dir("/");
     }
 
@@ -296,6 +321,7 @@ impl DirTree {
         if !self.files.contains(f) {
             return None;
         }
+        self.wake_file(f);
         self.dir_remove_file(self.root, f);
         let fullpath = &self.files[f].fullpath;
         self.file_map.remove(fullpath);
@@ -330,6 +356,8 @@ impl DirTree {
             return;
         }
 
+        self.wake_file(f);
+        let file = &mut self.files[f];
         file.fade_start = -1.0;
         file.removing = false;
         file.removed_timestamp = 0;
@@ -353,11 +381,13 @@ impl DirTree {
 
     /// `RFile::remove(timestamp)` (RemoveAction).
     pub(crate) fn remove_file_at(&mut self, f: FileId, removed_timestamp: i64) {
+        self.wake_file(f);
         self.files[f].remove(removed_timestamp);
     }
 
     /// `RFile::setHidden(hidden)`.
     pub(crate) fn set_file_hidden(&mut self, f: FileId, hidden: bool) {
+        self.wake_file(f);
         let file = &self.files[f];
         if file.pawn.hidden
             && !hidden
@@ -366,6 +396,79 @@ impl DirTree {
             self.add_visible(d);
         }
         self.files[f].pawn.hidden = hidden;
+    }
+
+    /// Tell file sleeping that something is about to change this file's
+    /// inputs: a sleeping file wakes, with its `elapsed` back.
+    pub(crate) fn wake_file(&mut self, f: FileId) {
+        let Some(s) = self.sleep.as_deref_mut() else {
+            return;
+        };
+        let Some(file) = self.files.get_mut(f) else {
+            return;
+        };
+        if !s.skips() {
+            s.wake(f, &mut file.pawn.elapsed);
+            return;
+        }
+        // skip mode: its record is in its directory, at its slot
+        let Some(node) = file.dir.and_then(|d| self.dirs.get_mut(d)) else {
+            return;
+        };
+        let i = s.slot(f);
+        if node.files.get(i) == Some(&f)
+            && let Some(sl) = node.sleepers.get_mut(i)
+        {
+            s.wake_sleeper(sl, &mut file.pawn.elapsed);
+        } else {
+            debug_assert!(
+                node.sleepers.is_empty() || !node.files.contains(&f),
+                "a sleeping directory lost a file's slot"
+            );
+        }
+    }
+
+    /// The same for every file.
+    pub(crate) fn wake_all_files(&mut self) {
+        let Some(s) = self.sleep.as_deref_mut() else {
+            return;
+        };
+        if !s.skips() {
+            for (f, file) in self.files.iter_mut() {
+                s.wake(f, &mut file.pawn.elapsed);
+            }
+            return;
+        }
+        for (_, node) in self.dirs.iter_mut() {
+            for (sl, &f) in node.sleepers.iter_mut().zip(&node.files) {
+                s.wake_sleeper(sl, &mut self.files[f].pawn.elapsed);
+            }
+        }
+    }
+
+    /// Before file sleeping changes mode or starts again: wake every file,
+    /// then forget the directories' sleeper records.
+    pub(crate) fn reset_file_sleep(&mut self) {
+        self.wake_all_files();
+        for (_, node) in self.dirs.iter_mut() {
+            node.sleepers.clear();
+        }
+    }
+
+    /// The `elapsed` file sleeping keeps for `f` while it sleeps: what its
+    /// own logic would have left it.
+    #[cfg(test)]
+    pub(crate) fn sleeping_clock(&self, f: FileId) -> Option<f32> {
+        let s = self.sleep.as_deref()?;
+        if !s.skips() {
+            return s.clock_of(f);
+        }
+        let node = self.dirs.get(self.files.get(f)?.dir?)?;
+        let i = s.slot(f);
+        if node.files.get(i) != Some(&f) {
+            return None;
+        }
+        s.clock_of_sleeper(node.sleepers.get(i)?)
     }
 
     /// `RFile::getAbsolutePos()`.
@@ -390,6 +493,7 @@ impl DirTree {
     /// The file half of `Gource::changeColours`: recolour every file in
     /// `files` map order.
     pub(crate) fn colourize_files(&mut self) {
+        self.wake_all_files();
         let seed = self.hash_seed;
         for &f in self.file_map.values() {
             self.files[f].colourize(seed);
@@ -447,7 +551,31 @@ impl DirTree {
     /// `Gource::updateDirs`: `root->applyForces(*dirNodeTree)` then
     /// `root->logic(dt)`.
     pub(crate) fn update_dirs(&mut self, dt: f32, settings: &Settings) {
+        self.areas_on = settings.repo_areas;
         self.push_dirs();
+        self.layout_areas(dt);
+        if let Some(s) = self.sleep.as_deref_mut() {
+            if s.idle_time_changed(settings) {
+                self.wake_all_files();
+            }
+            let skip = match self.sleep.as_deref_mut() {
+                Some(s) => {
+                    s.reserve_files(self.files.slot_capacity());
+                    s.begin_frame(dt);
+                    s.skips()
+                }
+                None => false,
+            };
+            if skip {
+                self.dir_logic_skip(self.root, dt, settings);
+            } else {
+                self.dir_logic_shadow(self.root, dt, settings);
+            }
+            if let Some(s) = self.sleep.as_deref_mut() {
+                s.end_frame();
+            }
+            return;
+        }
         self.dir_logic(self.root, dt, settings);
     }
 

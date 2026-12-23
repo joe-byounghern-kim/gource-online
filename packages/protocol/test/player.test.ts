@@ -293,6 +293,7 @@ test('a log handoff ignores the avatar preview messages and the player’s featu
     { type: 'avatar-preview-ready', spec: 2, revision: 1 },
     { type: 'avatar-preview-state', seq: 1, ok: true, applied: 'v:2,acc:crown', dropped: [] },
     { type: 'features', features: PLAYER_FEATURES },
+    { type: 'replay-ended' },
   ] as const) expect(receiver.receive(playerMessage(body))).toEqual({ kind: 'ignored' });
 });
 
@@ -300,6 +301,12 @@ test('a log handoff ignores the avatar preview messages and the player’s featu
 
 const JANE: readonly [string, string] = ['Jane Doe', 'v:2,tint:3366cc,acc:crown,top:curly'];
 const BOB: readonly [string, string] = ['bob', 'v:1,acc:glasses'];
+
+test('the end of a replay carries nothing', () => {
+  const ended = playerMessage({ type: 'replay-ended' });
+  expect(parsePlayerMessage(structuredClone(ended))).toEqual({ message: ended });
+  expect(parsePlayerMessage({ ...ended, id: 'handoff-1' })).toEqual({ code: 'invalid' });
+});
 
 test('the player announces its features, and a sender reads them; unknown words still read', () => {
   const features = playerMessage({ type: 'features', features: PLAYER_FEATURES });

@@ -26,6 +26,7 @@ web-sys = { workspace = true, features = [
     "Event",
     "EventTarget",
     "HtmlCanvasElement",
+    "ImageBitmap",
     "TextMetrics",
     "WebGl2RenderingContext",
     "WebGlBuffer",

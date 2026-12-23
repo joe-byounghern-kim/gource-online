@@ -34,6 +34,9 @@ OPTIONS:
         --width <W>     viewport width in pixels, 1 to 16384           [default: 1280]
         --height <H>    viewport height in pixels, 1 to 16384          [default: 720]
         --every <K>     report every K frames and after the last one   [default: 60]
+        --no-sleep      file sleeping off: every file runs its logic each
+                        frame (the reference path). The lines are the same
+                        either way.
     -h, --help          print this help
 
 The whole log is loaded first (complete and seekable), then every frame runs
@@ -51,7 +54,15 @@ The same log and options always print the same lines.
 
 const FRAMES: OptionSpec = OptionSpec::value("--frames");
 const EVERY: OptionSpec = OptionSpec::value("--every");
-const OPTIONS: &[OptionSpec] = &[FRAMES, EVERY, run::DT, run::SEED, run::WIDTH, run::HEIGHT];
+const OPTIONS: &[OptionSpec] = &[
+    FRAMES,
+    EVERY,
+    run::DT,
+    run::SEED,
+    run::WIDTH,
+    run::HEIGHT,
+    run::NO_SLEEP,
+];
 
 const DEFAULT_FRAMES: u32 = 600;
 const DEFAULT_EVERY: u32 = 60;
@@ -70,6 +81,9 @@ pub fn run(args: Vec<OsString>) -> Result<(), CliError> {
 
     let loaded = load_custom_log(path)?;
     let mut sim = options.simulation();
+    if args.switch("--no-sleep") {
+        sim.disable_file_sleep();
+    }
     let mut view = SceneView::default();
     let mut out = BufWriter::with_capacity(streams::BUFFER, io::stdout().lock());
 

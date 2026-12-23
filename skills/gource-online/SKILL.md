@@ -14,7 +14,7 @@ an upload, publishing or use of a personal account.
 
 Show me this repository in Gource Online. Use only a trusted checkout I can read. Run
 the pinned CLI offline from a trusted neutral folder outside projects, passing the path.
-Use `npx --offline -y gource-online@0.2.0-beta.12 --no-open "/path/to/my repo"` with my path.
+Use `npx --offline -y gource-online@0.2.0-beta.13 --no-open "<repository>"` with its path.
 Ask before downloading anything. Keep local data and links on this device. Use
 gource.online only for a public GitHub or GitLab URL I provide and approve. Never infer
 it from a remote. Use an isolated sandboxed browser without sign-in. Verify playback,
@@ -24,7 +24,7 @@ stop it. Do not record or publish.
 Record this repository as a 30-second MP4 with Gource Online. Use the whole history of
 a trusted checkout I can read unless I select dates. Run the pinned CLI offline from a
 trusted neutral folder outside projects, passing the path.
-Use `npx --offline -y gource-online@0.2.0-beta.12 --no-open "/path/to/my repo"` with my path.
+Use `npx --offline -y gource-online@0.2.0-beta.13 --no-open "<repository>"` with its path.
 Ask before downloading tools or choosing a destination. Keep local data and links on this
 device. Use gource.online only for a public GitHub or GitLab URL I provide and approve.
 Never infer it from a remote. In an isolated sandboxed browser without sign-in, check
@@ -42,7 +42,7 @@ then stop your server. Do not publish.
   list repository names and last commit dates, up to ten most recent. Never scan a disk
   root, home, parent folders or symlink targets outside the approved folders. Include
   worktrees with a `.git` file. Use trusted git from outside the checkout with
-  `git -C "/path/to/my repo" log -1 --format=%cs` for the date. Keep probes offline.
+  `git -C "<repository>" log -1 --format=%cs` for the date. Keep probes offline.
   Offer one or several choices, optional dates, speed and style. Wait for the selection.
   Produce a separate result for each. Combining projects is a separate, explicit request.
   Keep any such work offline in a private unsynced folder outside every repository. Files
@@ -78,10 +78,10 @@ stop. Use a trusted local clone with its objects present. Git can read
 configuration, attributes and mailmaps. Do not promise that Git reads no project files.
 
 Pass the selected absolute path as one argument. Use a separate background task you can
-stop, including in PowerShell. Replace the sample path.
+stop, including in PowerShell. Replace `<repository>` with that path.
 
 ```
-npx --offline -y gource-online@0.2.0-beta.12 --no-open "/path/to/my repo"
+npx --offline -y gource-online@0.2.0-beta.13 --no-open "<repository>"
 ```
 
 On a cache miss, **ask before downloading** this exact package version from npm. Only with
@@ -102,7 +102,7 @@ If a user explicitly wants a history file, choose a fresh file in a private unsy
 outside every repository. From the same neutral folder run
 
 ```
-npx --offline -y gource-online@0.2.0-beta.12 --output "/private/new/history.gitlog" "/path/to/my repo"
+npx --offline -y gource-online@0.2.0-beta.13 --output "/private/new/history.gitlog" "<repository>"
 ```
 
 Verify the file locally. Never upload, paste or commit it. A history file is not a video.

@@ -1,7 +1,7 @@
 # Gource player
 
 The standalone player (GPL-3.0-or-later), deployed as its own site (viewer.gource.online) and
-bundled by `npx gource-online`. It plays one Gource log, which it gets in one of three ways:
+bundled by `npx gource-online`. It plays one Gource log, which it gets in one of these ways:
 
 - **By URL:** `#src=<log URL>&title=<text>&avatars=<avatar data URL>&share=<page URL>&o.<option>=<value>`. The player
   fetches the log itself, with no credentials, no referrer and no redirects, and the optional avatar data
@@ -9,11 +9,15 @@ bundled by `npx gource-online`. It plays one Gource log, which it gets in one of
   **Copy link** then gives the page `share` names (on one of `GOURCE_PLAYER_SOURCES`; any other is dropped) with the
   view's options in its fragment, instead of the player's own long link.
 - **By postMessage:** from the page that opened it, or the page that embeds it in an iframe.
+- **A live event:** `#live=<live API URL>&key=<secret>&title=<text>`. The player polls the live API for new commits
+  and follows them as they arrive; the secret goes only to that API, in each poll's body. See
+  [docs/features/live-events.md](../../docs/features/live-events.md).
 - **From a local file:** opened or dropped on the page. The file is read on this computer.
 
 The first two follow the MIT handoff protocol in `packages/protocol/src/player.ts`, documented in
 [docs/features/player-handoff.md](../../docs/features/player-handoff.md). The player has no sign-in,
-no account and no paid features. It reads no cookies and requests nothing but the log it plays and the
+no account and no paid features. It only shows the data it is given: it never merges histories or alters a
+log. Merging several histories and re-hosting their background images is the hosted service's job. It reads no cookies and requests nothing but the log it plays and the
 avatar data its link names. It
 tells the page that opened or embeds it how playback went (counts and sizes only, never a name; the
 protocol's `event` message), and nothing to any other page.
@@ -77,8 +81,8 @@ fragment). Opening a local file or another link while a page is handing over a l
 handoff, and the page is told (`cancelled`).
 
 With no log to play, the start screen (`src/start.ts`) offers a local file first, then how to make one: Gource's
-git command (`shellLogCommand` in `packages/protocol`) from a private folder or the offline command in a trusted neutral folder
-(`npx --offline -y gource-online@<version> --no-open "/path/to/my repo"`), the version taken from
+one line to paste in the project folder, which plays it with `npx gource-online@<version>` or saves a file with Git alone
+(`watchLines` and `gitLines` in `packages/protocol`; PowerShell on Windows). The version comes from
 `apps/cli/package.json` at build time. It points to the hosted site (the `gource.online` origin among
 `GOURCE_PLAYER_SENDERS`, else `https://gource.online`; left out when embedded), says what Gource is, and links the
 public repository. It stays hidden while a log by link loads or a page may still hand one over.
@@ -132,7 +136,20 @@ the drag shows only the date and the seek waits for its end. The arrow keys move
 Gource's own seek, which starts on an empty scene, remains what `start-position` and a loop do, and so a recording
 from the current position.
 
+### Ending and replay
+
+With reduced motion enabled, the player waits for Play. When the engine reaches the end of a
+non-looping history, Play and Play again both restart the loaded log with its current settings.
+Space on the canvas does the same. A restart needs no second download or handoff. The session's
+`playback_ended` event still belongs to leaving or replacing the log.
+
+Ordinary file labels that cross the viewport edge or crowd another name are omitted from the
+frame. Selection and hover still show the file independently. The log and simulation are unchanged.
+
 ### Styles
+
+Manual colours and other controls sit under More options at every width. The player uses
+`#0b0c0e` as its default background. An explicit background colour still wins.
 
 The settings panel opens with a style picker (`src/style-presets.ts`, #183): Default (Gource's own look), Calm, Clear
 and Abstract, and Custom once anything a style sets has changed. A style replaces the viewer's look settings: it sets

@@ -1,7 +1,7 @@
 {
   "name": "@gource-online/viewer",
   "private": true,
-  "version": "0.2.0-beta.12",
+  "version": "0.2.0-beta.13",
   "description": "Gource's renderer as a custom element, <gource-viewer>: the WebAssembly engine, the log parser worker and the canvas",
   "license": "GPL-3.0-or-later",
   "type": "module",
@@ -9,6 +9,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./options": "./src/options.ts",
+    "./backgrounds": "./src/backgrounds.ts",
     "./engine/mock": "./src/engine/mock.ts"
   },
   "repository": {
@@ -19,9 +20,12 @@
   "scripts": {
     "typecheck": "tsc --noEmit"
   },
+  "dependencies": {
+    "@gource-online/protocol": "workspace:*"
+  },
   "devDependencies": {
     "@types/node": "^26.6.11",
     "typescript": "^7.0.2",
-    "vite": "^8.4.2"
+    "vite": "^8.4.4"
   }
 }

@@ -347,3 +347,45 @@ fn filters_and_date_range_rebuild_the_scene() {
     assert_eq!(sim.status(&log).files, 2);
     assert!(sim.status(&log).finished);
 }
+
+/// File sleeping in shadow mode (viewer#234): every scenario log plays to
+/// the same views with the shadow on, and every prediction it makes holds.
+#[test]
+fn sleep_shadow_is_exact_on_every_scenario_log() {
+    let (mut asleep, mut skipped) = (0, 0);
+    for path in common::scenario_logs() {
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let log = common::load_log(&path);
+        let mut plain = common::new_sim(Settings::default());
+        let mut shadow = common::new_sim(Settings::default());
+        let mut skip = common::new_sim(Settings::default());
+        shadow.enable_sleep_shadow();
+        skip.enable_file_sleep();
+        let mut views = [
+            SceneView::default(),
+            SceneView::default(),
+            SceneView::default(),
+        ];
+        for frame in 0..FRAMES {
+            for (sim, view) in [&mut plain, &mut shadow, &mut skip]
+                .into_iter()
+                .zip(&mut views)
+            {
+                sim.update(&log, DT);
+                sim.extract_view(&log, view);
+            }
+            let want = common::view_hash(&views[0]);
+            assert_eq!(want, common::view_hash(&views[1]), "{name} frame {frame}");
+            assert_eq!(
+                want,
+                common::view_hash(&views[2]),
+                "{name} frame {frame} (skip)"
+            );
+        }
+        let stats = shadow.sleep_stats().unwrap();
+        assert!(stats.exact(), "{name}: {stats:?}");
+        asleep += stats.asleep_calls;
+        skipped += skip.sleep_stats().unwrap().asleep_calls;
+    }
+    assert!(asleep > 0 && skipped > 0);
+}

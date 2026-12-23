@@ -301,6 +301,8 @@ impl RecordSetup {
     pub fn new_simulation(&self, _log: &EventLog) -> Simulation {
         let mut sim = Simulation::new(self.sim_settings.clone());
         sim.set_viewport(self.width, self.height, self.ui_scale);
+        // as in playback (#234): the frames are bit-identical either way
+        sim.enable_file_sleep();
         sim
     }
 

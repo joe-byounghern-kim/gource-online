@@ -62,19 +62,24 @@ in another local time zone. An agent adds `via=agent` on first entry. See the
 
 ### Your own repository (private too)
 
-From a **trusted neutral folder** outside all projects and npm workspaces, with a trusted
-PATH, git and Node.js 18.18+, pass the checkout as a quoted argument.
+Go to your project folder in a terminal and paste this line as it is:
 
-```bash
-npx --offline -y gource-online@0.2.0-beta.12 --no-open "/path/to/my repo"
+```sh
+sh -c 'r=$(git rev-parse --show-toplevel) || { echo "Go to your project folder first, then paste this again."; exit 1; }; d=$(mktemp -d) && cd "$d" && echo {} >package.json && npx --ignore-scripts gource-online@0.2.0-beta.13 "$r"'
 ```
 
-Open the private loopback link locally and press Ctrl+C when done. On a cache miss, ask
-before downloading the pinned package. See [CLI usage and trust assumptions](apps/cli/README.md).
-Starting npm in a checkout can run a project package or use its npm settings.
-**Nothing is uploaded by the CLI.** The history contains commit metadata, including
-names, emails, subjects and changed paths. Git can read configuration and `.mailmap`.
-The log excludes source file contents. Keep the link and history private.
+<details><summary>Windows (PowerShell)</summary>
+
+```powershell
+& { $c = git rev-parse --show-cdup; if (!$?) { 'Go to your project folder first, then paste this again.'; return }; $r = [IO.Path]::GetFullPath("$($PWD.ProviderPath)/$c").TrimEnd('\', '/'); $t = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid()); [void](New-Item $t -ItemType Directory -ErrorAction Stop); Push-Location -LiteralPath $t -ErrorAction Stop; try { '{}' | Set-Content package.json -ErrorAction Stop; npx.cmd --ignore-scripts gource-online@0.2.0-beta.13 $r } finally { Pop-Location } }
+```
+
+</details>
+
+Your browser plays the history. npm asks before it downloads the package the first time. Press Ctrl+C when done.
+It needs git and Node.js 18.18+. **Nothing is uploaded by the CLI.** The history holds commit metadata, including
+names, emails, subjects and changed paths, and no source file contents. Keep the link and history private.
+See [what it reads and what it trusts](apps/cli/README.md).
 
 ### Just a log file
 
@@ -94,9 +99,12 @@ It's read in your browser.
 
 ## Let your coding agent do it
 
-Use the [Gource Online skill](skills/gource-online/SKILL.md) from the same release as the CLI.
-Ask your agent to *"show this repository in Gource Online"* or *"record this project as a
-30-second MP4 and verify the file"*. Choose local history or a named public project and
+On [gource.online](https://gource.online), under "Ask your AI agent", choose **Copy prompt** and paste it to your
+agent in your project. The agent plays the project's history in your browser; the menu beside the button has a prompt
+that records an MP4. Your local history stays on your device, and nothing needs to be set up first.
+Optionally, install the [Gource Online skill](skills/gource-online/SKILL.md) from the same release as
+the CLI. Then ask your agent to *"show this repository
+in Gource Online"* or *"record this project as a 30-second MP4 and verify the file"*. Choose local history or a named public project and
 approve the destination for video. The agent uses an isolated browser when permitted.
 It reports the period, verified commit count, partial results and any difference between
 requested and saved duration. Local links stay out of chat.

@@ -41,7 +41,24 @@ export function isRemoteShell(env = process.env) {
  */
 export function openBrowser(url, root) {
   const command = openCommand(url);
-  if (!command) return Promise.resolve(false);
+  return command ? start(command, root) : Promise.resolve(false);
+}
+
+/**
+ * Shows a file in Finder; resolves to whether it could.
+ * @param {string} file
+ * @param {string} root
+ */
+export function showFile(file, root) {
+  return start(['open', ['-R', file]], root);
+}
+
+/**
+ * @param {[string, string[]]} command
+ * @param {string} root
+ * @returns {Promise<boolean>}
+ */
+function start(command, root) {
   const tool = resolveTool(command[0], root);
   if (!tool) return Promise.resolve(false);
   return new Promise((done) => {

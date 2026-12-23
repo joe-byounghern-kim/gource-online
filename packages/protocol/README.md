@@ -32,7 +32,11 @@ and analysis option flags. The player cannot relay analysis events.
 - Gource's git log command (`LOG_ARGS`, `PRETTY_AI`) that `gource-rs convert --from git` reads;
 - custom avatar specs (`parseAvatarSpec`, `validateAvatarSpec`, `formatAvatarSpec`,
   `formatCompleteAvatarSpec`, `logLineWithAvatar`, `stripAvatarPairs`, `AVATAR_ACCESSORIES`), with the test vectors in
-  `vectors/avatar-specs.json`.
+  `vectors/avatar-specs.json`;
+- live events: the player's `#live=` link (`parseLiveFragment`, `liveEventUrl`), the poll (`liveRequest`,
+  `parseLiveRequest`, `LIVE_FETCH`), its answer (`parseLiveHeaders`, `formatLiveHeaders`, `parseLiveItems`,
+  `formatLiveItems`), the player's side of its rules (`LiveCursor`, `livePollDelayMs`, `liveBackoffMs`) and its
+  limits (`LIVE_*`).
 
 No runtime dependencies. The rest of Gource Online is GPL-3.0-or-later; see `LICENSING.md`
 in the repository.

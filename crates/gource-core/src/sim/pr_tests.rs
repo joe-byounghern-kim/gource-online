@@ -1071,3 +1071,133 @@ fn duplicate_wire_node_repository_and_sha_ids_keep_exact_receipt_binding() {
         "original imported receipt IDs remain immutable"
     );
 }
+
+#[cfg(not(feature = "force-file-sleep"))]
+#[test]
+/// A file that sleeps through a merge flash is drawn tinted, as with
+/// sleeping off (#234: the disc from the directory's record is used only
+/// while no file can flash).
+fn sleeping_file_flashes_like_plain() {
+    let mut log = EventLog::new();
+    let path = lifecycle(&mut log, NODE, 8, 1, "author", ChangeEvent::PrOpened, false);
+    for p in ["/src/code.rs", "/src/other.rs", "/lib/x.c", "/lib/y.c"] {
+        code(&mut log, p, 1, ChangeKind::Add);
+    }
+    let mut plain = Simulation::new(settings());
+    let mut skip = Simulation::new(settings());
+    skip.enable_file_sleep();
+    for s in [&mut plain, &mut skip] {
+        s.set_viewport(1280, 720, 1.0);
+    }
+    let (mut a, mut b) = (SceneView::default(), SceneView::default());
+    let mut frame = 0usize;
+    let mut step =
+        |plain: &mut Simulation, skip: &mut Simulation, log: &EventLog, n: usize, ctx: &str| {
+            for _ in 0..n {
+                plain.update(log, 1.0 / 60.0);
+                skip.update(log, 1.0 / 60.0);
+                plain.extract_view(log, &mut a);
+                skip.extract_view(log, &mut b);
+                frame += 1;
+                assert_eq!(
+                    crate::view_hash::hash_view(&a),
+                    crate::view_hash::hash_view(&b),
+                    "{ctx} frame {frame}"
+                );
+            }
+        };
+    step(&mut plain, &mut skip, &log, 600, "start");
+    association(
+        &mut log,
+        "/src/code.rs",
+        NODE,
+        8,
+        1,
+        "owner/repo",
+        &"a".repeat(40),
+        ChangeKind::Modify,
+    );
+    step(&mut plain, &mut skip, &log, 900, "association");
+    let file = skip.tree.find_file("/src/code.rs").unwrap();
+    assert!(
+        skip.tree.sleeping_clock(file).is_some(),
+        "file is not asleep before the merge"
+    );
+    assert!(!skip.pr_receipts.is_empty());
+    lifecycle(&mut log, NODE, 8, 1, "merger", ChangeEvent::PrMerged, false);
+    let mut flashed_asleep = 0;
+    for _ in 0..200 {
+        step(&mut plain, &mut skip, &log, 1, "merge");
+        if skip.pr_flash_age_for_file(file).is_some() && skip.tree.sleeping_clock(file).is_some() {
+            flashed_asleep += 1;
+        }
+    }
+    let _ = path;
+    assert!(flashed_asleep > 0, "the file never flashed while asleep");
+}
+
+#[cfg(not(feature = "force-file-sleep"))]
+#[test]
+/// A label that stays on a sleeping file (`name_interval` exactly 0 with a
+/// short `filename-time`) is drawn as with sleeping off, through selection
+/// and a `filename-time` change.
+fn sleeping_file_keeps_a_label_like_plain() {
+    // filename-time 0.5 with dt 0.25: name_interval reaches exactly 0 and
+    // the label stays (alpha = nametime) for ever.
+    let mut log = EventLog::new();
+    for p in [
+        "/src/code.rs",
+        "/src/other.rs",
+        "/lib/x.c",
+        "/lib/y.c",
+        "/z",
+    ] {
+        code(&mut log, p, 1, ChangeKind::Add);
+    }
+    let s = Settings {
+        filename_time: 0.5,
+        ..settings()
+    };
+    let mut plain = Simulation::new(s.clone());
+    let mut skip = Simulation::new(s);
+    skip.enable_file_sleep();
+    for s in [&mut plain, &mut skip] {
+        s.set_viewport(1280, 720, 1.0);
+    }
+    let (mut a, mut b) = (SceneView::default(), SceneView::default());
+    let mut labels_while_asleep = 0;
+    for frame in 0..400 {
+        if frame == 200 {
+            for s in [&mut plain, &mut skip] {
+                let f = s.tree.find_file("/src/code.rs").unwrap();
+                s.select_file(Some(f));
+            }
+        }
+        if frame == 300 {
+            for s in [&mut plain, &mut skip] {
+                s.select_file(None);
+            }
+        }
+        if frame == 350 {
+            for s in [&mut plain, &mut skip] {
+                s.set_option("filename-time", "3").unwrap();
+            }
+        }
+        plain.update(&log, 0.015625);
+        skip.update(&log, 0.015625);
+        plain.extract_view(&log, &mut a);
+        skip.extract_view(&log, &mut b);
+        assert_eq!(
+            crate::view_hash::hash_view(&a),
+            crate::view_hash::hash_view(&b),
+            "frame {frame}"
+        );
+        if let Some(f) = skip.tree.find_file("/src/other.rs")
+            && skip.tree.sleeping_clock(f).is_some()
+            && skip.tree.files[f].label_alpha().is_some()
+        {
+            labels_while_asleep += 1;
+        }
+    }
+    assert!(labels_while_asleep > 0, "no sleeping file kept a label");
+}

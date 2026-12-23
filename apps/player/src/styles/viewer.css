@@ -57,6 +57,13 @@ gource-viewer {
 gource-viewer:has(> .gource-canvas:focus-visible) + .canvas-keys {
   opacity: 1;
 }
+/* On a touch screen the gesture hint shows for a few seconds only (ViewerScreen.settleHint): then the visualisation is
+   clear again. The keyboard hint never fades while the canvas has keyboard focus: it is the way out of the canvas. */
+@media (hover: none) and (pointer: coarse) {
+  .screen-viewer[data-hint='done'] gource-viewer + .canvas-keys {
+    opacity: 0;
+  }
+}
 /* A touch screen has no Tab or Esc: the hint says what a finger does instead (cloud #334). */
 .canvas-keys-touch {
   display: none;
@@ -109,7 +116,7 @@ gource-viewer:has(> .gource-canvas:focus-visible) + .canvas-keys {
   justify-content: space-between;
   align-items: flex-start;
   gap: 12px;
-  padding: 12px var(--gutter);
+  padding: max(12px, env(safe-area-inset-top)) var(--gutter) 12px;
   pointer-events: none;
 }
 .viewer-top > * {
@@ -135,6 +142,9 @@ gource-viewer:has(> .gource-canvas:focus-visible) + .canvas-keys {
   max-width: min(560px, 60vw);
   padding: 4px 12px 4px 4px;
   border-radius: var(--radius);
+}
+.viewer-title > .icon-btn {
+  flex: none;
 }
 .viewer-repo {
   display: flex;
@@ -207,17 +217,43 @@ gource-viewer:has(> .gource-canvas:focus-visible) + .canvas-keys {
   border-radius: 14px;
   transition: width 0.2s;
 }
+.playback-end {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 14px;
+}
+.playback-end:has(.play-again:not([hidden])) {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+.playback-end .play-again {
+  min-height: 44px;
+  color: var(--accent);
+}
 .playback-row {
   display: flex;
   align-items: center;
   gap: 10px;
 }
+/* The one primary control: filled, the largest in the bar. */
 .play-btn {
-  width: 40px;
-  height: 40px;
+  flex: none;
+  width: 44px;
+  height: 44px;
   border-radius: 50%;
-  background: rgba(255, 255, 255, 0.08);
-  color: var(--text);
+  background: var(--button-primary);
+  color: var(--on-primary);
+}
+.play-btn:hover {
+  background: var(--button-primary-hover);
+  color: var(--on-primary);
+}
+.play-btn:disabled {
+  opacity: 0.45;
 }
 .play-btn .icon {
   width: 20px;
@@ -229,6 +265,51 @@ gource-viewer:has(> .gource-canvas:focus-visible) + .canvas-keys {
   min-width: 0;
   display: flex;
   align-items: center;
+}
+/* A live event (viewer#252): the Live mark stands in the seek bar's place. Live is not red (red is for recording and
+   errors); reconnecting is neutral, a caution once it lasts. */
+.seek-wrap[hidden],
+.live-mark[hidden] {
+  display: none;
+}
+.live-mark {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+}
+.live-mark[data-tone='live'] {
+  color: var(--green);
+}
+.live-mark[data-tone='live'] .live-dot {
+  animation: live-pulse 2s ease-in-out infinite;
+}
+.live-mark[data-tone='caution'] {
+  color: var(--orange);
+}
+@keyframes live-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .live-mark[data-tone='live'] .live-dot {
+    animation: none;
+  }
+}
+.status-note.is-caution {
+  color: var(--orange);
 }
 .seek-tip {
   position: absolute;
@@ -255,7 +336,7 @@ gource-viewer:has(> .gource-canvas:focus-visible) + .canvas-keys {
   flex-wrap: wrap;
   align-items: center;
   gap: 2px 14px;
-  margin: 4px 0 0 50px;
+  margin: 2px 0 0 54px;
   color: var(--muted);
   font-size: 12.5px;
   font-variant-numeric: tabular-nums;
@@ -264,6 +345,19 @@ gource-viewer:has(> .gource-canvas:focus-visible) + .canvas-keys {
 .status-date {
   color: var(--text-2);
   font-weight: 550;
+}
+/* The visualisation shows the date at its top: the bar repeats it only when the visualisation hides it. */
+.status-date {
+  display: none;
+}
+.date-hidden .status-date {
+  display: inline;
+}
+/* Files and users are detail for a wide window. */
+@media (max-width: 899px) {
+  .status-extra {
+    display: none;
+  }
 }
 .status-sep {
   display: none;
@@ -274,7 +368,8 @@ input[type='range'] {
   -webkit-appearance: none;
   appearance: none;
   width: 100%;
-  height: 22px;
+  height: 32px;
+  min-width: 0;
   margin: 0;
   background: transparent;
   cursor: pointer;
@@ -331,13 +426,13 @@ input[type='range']:disabled::-webkit-slider-thumb {
 /* Disabled while a large history loads (or for good when it stopped part-way): still plainly a slider, its track
    lighter than the bar behind it and its thumb outlined, only dimmer than an enabled one (cloud #334). */
 .seek:disabled::-webkit-slider-runnable-track {
-  background: linear-gradient(90deg, rgba(90, 169, 255, 0.5) var(--fill), rgba(255, 255, 255, 0.18) var(--fill));
+  background: linear-gradient(90deg, rgba(46, 230, 224, 0.5) var(--fill), rgba(255, 255, 255, 0.18) var(--fill));
 }
 .seek:disabled::-moz-range-track {
   background: rgba(255, 255, 255, 0.18);
 }
 .seek:disabled::-moz-range-progress {
-  background: rgba(90, 169, 255, 0.5);
+  background: rgba(46, 230, 224, 0.5);
 }
 .seek:disabled::-webkit-slider-thumb {
   background: #9aa1ad;
@@ -374,6 +469,11 @@ input[type='range']:disabled::-webkit-slider-thumb {
   opacity: 1;
   border-color: rgba(98, 210, 111, 0.45);
   color: var(--green);
+}
+/* A note, not a success (why a control is unavailable): neutral. */
+.ui-tip-status.is-info.is-shown {
+  border-color: var(--border-strong);
+  color: var(--text);
 }
 
 .debug-overlay {
@@ -460,6 +560,97 @@ input[type='range']:disabled::-webkit-slider-thumb {
   overscroll-behavior: contain;
   padding: 4px 0 24px;
 }
+.panel-head-tools {
+  display: flex;
+  gap: 2px;
+}
+.panel-more > summary {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 18px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.panel-more > summary::after {
+  content: '';
+  margin-left: auto;
+  width: 8px;
+  height: 8px;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(45deg);
+}
+.panel-more[open] > summary::after {
+  transform: rotate(225deg);
+}
+.panel-more summary:focus-visible {
+  outline-offset: -3px;
+}
+/* A note over the viewer, not an error (a link's recording on a phone): neutral. */
+.viewer-banner.is-info {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+/* Tools after Gource's options: the performance overlay. */
+.panel-tools {
+  padding: 14px 18px 4px;
+}
+.panel-tools[hidden] {
+  display: none;
+}
+.panel-tool {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+.panel-tool:hover {
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text);
+}
+.panel-tool .icon {
+  width: 18px;
+  height: 18px;
+}
+/* A switch's look: on and off at a glance (aria-pressed says it to a screen reader). */
+.panel-tool-state {
+  width: 32px;
+  height: 18px;
+  margin-left: auto;
+  border-radius: 999px;
+  background: var(--surface-3);
+  transition: background 0.15s;
+}
+.panel-tool-state::after {
+  content: '';
+  display: block;
+  width: 14px;
+  height: 14px;
+  margin: 2px;
+  border-radius: 50%;
+  background: #d5dae3;
+  transition: transform 0.15s;
+}
+.panel-tool[aria-pressed='true'] .panel-tool-state {
+  background: var(--accent-strong);
+}
+.panel-tool[aria-pressed='true'] .panel-tool-state::after {
+  transform: translateX(14px);
+  background: #fff;
+}
 /* The style choice (#183): radios drawn as chips. Custom is a state the options reach, not a choice. */
 .panel-style {
   min-width: 0;
@@ -510,7 +701,7 @@ input[type='range']:disabled::-webkit-slider-thumb {
 .style-chip input:checked + span {
   border-color: transparent;
   background: var(--button-primary);
-  color: #fff;
+  color: var(--on-primary);
 }
 .style-chip input:focus-visible + span {
   outline: 2px solid var(--accent);
@@ -580,6 +771,40 @@ input[type='range']:disabled::-webkit-slider-thumb {
   flex-direction: column;
   gap: 3px;
 }
+/* Background images (viewer#232) */
+.bg-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.bg-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-areas: 'label choose remove' 'status status status';
+  align-items: center;
+  column-gap: 8px;
+}
+.bg-label {
+  grid-area: label;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-2);
+}
+.bg-choose {
+  grid-area: choose;
+}
+.bg-remove {
+  grid-area: remove;
+}
+.bg-status {
+  grid-area: status;
+  color: var(--muted);
+  font-size: 12px;
+}
+.bg-status:empty {
+  display: none;
+}
 .control-row {
   display: grid;
   grid-template-columns: minmax(110px, 40%) 1fr auto;
@@ -602,7 +827,7 @@ input[type='range']:disabled::-webkit-slider-thumb {
 }
 .control-hint {
   margin: 0 0 0 calc(40% + 10px);
-  color: #6b7383;
+  color: var(--muted);
   font-size: 12px;
 }
 .control-error {
@@ -649,7 +874,7 @@ input[type='range'].range-input::-moz-range-progress {
 }
 .colour-input {
   width: 34px;
-  height: 26px;
+  height: 32px;
   padding: 0;
   border: 1px solid var(--border-strong);
   border-radius: 6px;
@@ -760,42 +985,76 @@ input[type='range'].range-input::-moz-range-progress {
 /* ---------- small screens ---------- */
 
 @media (max-width: 640px) {
-  /* Above the playback bar, by its measured height (--playback-height, set by the viewer screen): a large history's
-     status line wraps onto another row and makes the bar taller (cloud #327). The fallback, 86px + 10px, is the former
-     fixed offset. */
+  /* One card at the bottom, in thumb reach: the title and toolbar sit directly on the playback bar, by its measured
+     height (--playback-height, set by the viewer screen; a large history's status line can wrap, cloud #327). Nothing
+     floats over the middle of the visualisation. */
   .viewer-top {
     top: auto;
-    bottom: calc(max(14px, env(safe-area-inset-bottom)) + var(--playback-height, 86px) + 10px);
-    padding-bottom: 0;
+    left: var(--gutter);
+    right: var(--gutter);
+    bottom: calc(max(14px, env(safe-area-inset-bottom)) + var(--playback-height, 86px));
+    align-items: center;
+    gap: 4px;
+    padding: 4px 4px 0;
+    border: 1px solid var(--border);
+    border-bottom: 0;
+    border-radius: 14px 14px 0 0;
+    background: var(--glass);
+    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(12px);
+    pointer-events: auto;
+  }
+  .viewer-title,
+  .viewer-tools {
+    border: 0;
+    background: none;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    box-shadow: none;
   }
   .viewer-title {
-    max-width: calc(100% - 140px);
+    flex: 1;
+    flex-wrap: nowrap;
+    max-width: none;
+    padding: 0;
+  }
+  .viewer-tools {
+    flex: none;
+    padding: 0;
+  }
+  /* "LOG" says nothing a phone needs: the name has the line. */
+  .viewer-host {
+    display: none;
+  }
+  .playback {
+    width: calc(100% - 2 * var(--gutter));
+    padding: 4px 10px 8px 8px;
+    border-top: 0;
+    border-radius: 0 0 14px 14px;
+    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
   }
   .debug-overlay {
-    top: 56px;
+    top: calc(max(12px, env(safe-area-inset-top)) + 44px);
   }
   .canvas-keys {
-    top: 48px;
+    top: calc(max(12px, env(safe-area-inset-top)) + 36px);
     bottom: auto;
     width: max-content;
     border-radius: var(--radius-sm);
     white-space: normal;
     text-align: center;
   }
+  /* A notice takes the hint's place at the top: one thing there at a time. */
+  .screen-viewer:has(> .viewer-banner:not([hidden])) .canvas-keys {
+    visibility: hidden;
+  }
   .mini-progress-text {
     display: none;
   }
-  .playback {
-    padding: 6px 8px;
-  }
   .status-line {
-    margin-left: 4px;
+    margin-left: 54px;
     gap: 2px 10px;
-    font-size: 11.5px;
-  }
-  .status-date {
-    order: -1;
-    flex-basis: 100%;
+    font-size: 12px;
   }
   .panel {
     top: auto;
@@ -807,11 +1066,105 @@ input[type='range'].range-input::-moz-range-progress {
     border-radius: 16px 16px 0 0;
     transform: translateY(100%);
   }
+  .panel-body {
+    padding-bottom: calc(16px + env(safe-area-inset-bottom));
+  }
   .control-row {
     grid-template-columns: minmax(96px, 38%) 1fr auto;
   }
   .control-hint {
     margin-left: 0;
+  }
+}
+
+/* A finger needs 44 px targets (a mouse keeps the compact sizes). */
+@media (pointer: coarse) {
+  .viewer-top .icon-btn,
+  .panel-head .icon-btn {
+    width: 44px;
+    height: 44px;
+  }
+  .speed {
+    height: 44px;
+    font-size: 15px;
+  }
+  input[type='range'].seek,
+  .panel input[type='range'] {
+    height: 44px;
+  }
+  .panel-section > summary,
+  .panel-tool {
+    min-height: 44px;
+  }
+  .style-chip span,
+  .toggle-chip span {
+    padding: 12px 14px;
+    font-size: 14px;
+  }
+  .control input[type='text'],
+  .control textarea,
+  .control select,
+  .panel .btn,
+  .ai-radio span {
+    min-height: 44px;
+  }
+  .switch {
+    padding: 12px 4px;
+  }
+  .colour-input {
+    width: 44px;
+    height: 44px;
+  }
+}
+
+/* Short embeds keep both rows in view even while paused or using the keyboard. The status line shares the
+   title row (ViewerScreen.compactEmbed), so a wrapped count grows upwards without covering the seek bar. */
+.compact-embed .viewer-top,
+.compact-embed .playback {
+  --gutter: max(0px, env(safe-area-inset-left), env(safe-area-inset-right));
+}
+.compact-embed .viewer-top {
+  bottom: calc(env(safe-area-inset-bottom) + var(--playback-height, 52px));
+  padding: 2px 4px 0;
+}
+.compact-embed .viewer-title {
+  gap: 6px;
+}
+.compact-embed .viewer-repo {
+  flex: 1;
+  gap: 2px;
+}
+.compact-embed .status-line {
+  margin: 0;
+  gap: 2px 8px;
+  line-height: 1.4;
+}
+.compact-embed .playback {
+  bottom: env(safe-area-inset-bottom);
+  padding: 3px 8px 4px;
+  border-radius: 0;
+}
+.compact-embed .seek:focus-visible {
+  outline-offset: -2px;
+}
+.compact-embed .speed {
+  max-width: 50%;
+}
+/* The reduced-motion rule gives every element a tiny transition duration. Inherited visibility must
+   change immediately on the path to the heading, which receives focus as soon as Settings opens. */
+.compact-embed .panel-head,
+.compact-embed .panel-head h2 {
+  transition-property: none;
+}
+/* Give the chevron a predictable inset, retaining the native picker and its forced-colour rendering. */
+@media (forced-colors: none) {
+  .compact-embed .speed {
+    appearance: none;
+    padding: 0 28px 0 10px;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='m2 4 4 4 4-4' fill='none' stroke='%23e9ecf1' stroke-width='1.5'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-size: 12px;
+    background-position: right 9px center;
   }
 }
 
@@ -924,4 +1277,22 @@ input[type='range'].range-input::-moz-range-progress {
   .modal-body {
     padding: 0 14px calc(16px + env(safe-area-inset-bottom));
   }
+}
+
+/* `controls=simple` (docs/features/player-handoff.md): the page around the replay names it and says what comes after, so
+   only play and seek stay, in a row under the picture. */
+[data-controls='simple'] :is(.viewer-top, .status-line, .playback-end, .speed) {
+  display: none;
+}
+[data-controls='simple'] .stage-area {
+  bottom: var(--playback-height, 52px);
+}
+[data-controls='simple'] .playback {
+  --gutter: 0px;
+  bottom: 0;
+  width: 100%;
+  padding: 4px 16px 4px 8px;
+  border-width: 1px 0 0;
+  border-radius: 0;
+  box-shadow: none;
 }

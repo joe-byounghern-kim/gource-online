@@ -18,8 +18,11 @@ const FLASH_MS = 2000;
 const GAP_PX = 8;
 
 export interface Tooltips {
-  /** Shows `text` at `anchor` for a moment, announced politely. */
-  flash(anchor: HTMLElement, text: string): void;
+  /**
+   * Shows `text` at `anchor` for a moment, announced politely: a confirmation in green, or with `tone: 'info'` a neutral
+   * note (why a control is unavailable). `ms`: how long it stays (default 2 s).
+   */
+  flash(anchor: HTMLElement, text: string, options?: { tone?: 'success' | 'info'; ms?: number }): void;
   dispose(): void;
 }
 
@@ -162,8 +165,9 @@ export function installTooltips(root: HTMLElement, scope: string): Tooltips {
   for (const [t, type, fn, opts] of listeners) t.addEventListener(type, fn, opts);
 
   return {
-    flash(anchor, text) {
+    flash(anchor, text, options = {}) {
       hide();
+      status.classList.toggle('is-info', options.tone === 'info');
       flashed = anchor;
       window.clearTimeout(flashTimer);
       // Emptied first, so a second copy is announced again.
@@ -178,7 +182,7 @@ export function installTooltips(root: HTMLElement, scope: string): Tooltips {
         status.classList.remove('is-shown');
         flashed = null;
         flashTimer = window.setTimeout(() => (status.textContent = ''), 200);
-      }, FLASH_MS);
+      }, options.ms ?? FLASH_MS);
     },
     dispose() {
       hide();

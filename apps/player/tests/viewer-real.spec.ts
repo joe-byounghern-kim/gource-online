@@ -57,6 +57,7 @@ async function frameHash(page: Page): Promise<number> {
 
 async function openPanel(page: Page): Promise<void> {
   await page.getByRole('button', { name: 'Settings' }).click();
+  await page.locator('.panel-more > summary').click();
   for (const s of ['look', 'playback', 'visibility', 'filters']) {
     await page.locator(`details[data-section="${s}"]`).evaluate((d) => ((d as HTMLDetailsElement).open = true));
   }
@@ -176,7 +177,7 @@ test('viewer controls visibly change the frame and the simulation', async ({ pag
     expect(await changes(click, click), `hide ${element}`).toBe(true);
   }
   for (const [name, value, reset] of [
-    ['background-colour', '#ff0000', '#1a1a1a'],
+    ['background-colour', '#ff0000', '#0b0c0e'],
     ['font-colour', '#00ff00', '#ffffff'],
   ] as const) {
     const input = page.locator(`[data-option="${name}"]`);

@@ -98,6 +98,7 @@ test('the licence, the exact source and the third-party notices are linked on th
 test('the AI statistics of a log, in the panel', async ({ page }) => {
   await openFile(page);
   await page.getByRole('button', { name: 'Settings' }).click();
+  await page.locator('.panel-more > summary').click();
   const section = page.locator('#control-panel [data-section="style"]');
   await section.locator('> summary').click();
   await expect(section.locator('summary')).toHaveText('Contributors & AI');
@@ -124,6 +125,7 @@ test('the player sends nothing: no request leaves the player origin besides the 
   });
   await openFile(page, '?mock=1&mock-record=1');
   await page.getByRole('button', { name: 'Settings' }).click();
+  await page.locator('.panel-more > summary').click();
   await page.locator('#control-panel [data-section="style"] > summary').click();
   await page.locator('select.speed').selectOption('slow');
   await page.getByRole('button', { name: 'Record video' }).click();
@@ -132,6 +134,7 @@ test('the player sends nothing: no request leaves the player origin besides the 
   await page.goto(`${o.player}/?mock=1${fragment({ src: `${o.logs}/quiet.log` })}`);
   await expectState(page, 'playing');
   await page.getByRole('button', { name: 'Settings' }).click();
+  await page.locator('.panel-more > summary').click();
   await page.locator('#control-panel [data-section="style"] > summary').click();
   expect(outside).toEqual([`${o.logs}/quiet.log`]);
 });

@@ -41,6 +41,8 @@ export class GourceViewerElement extends HTMLElement {
   readonly canvas: HTMLCanvasElement;
   /** Where else key presses count as aimed at the visualisation, besides the canvas and the page body. */
   keyScope: HTMLElement | null = null;
+  /** Called with the frame's timestamp before each frame the loop draws (a live event's clock, viewer#252). */
+  beforeFrame: ((now: number) => void) | null = null;
   private app: GourceApp | null = null;
   /** `play` was called: the engine is on its way, or here. */
   private started = false;
@@ -162,6 +164,7 @@ export class GourceViewerElement extends HTMLElement {
       if (this.disposed) return;
       this.raf = requestAnimationFrame(loop);
       try {
+        this.beforeFrame?.(now);
         this.app?.frame(now);
       } catch (err) {
         cancelAnimationFrame(this.raf);

@@ -29,6 +29,13 @@ https://viewer.example/#src=<log URL>&title=<text>&avatars=<avatar data URL>&sha
 - **Options and title:**
   - `o.<option>` values are Gource options: at most 64, names `[a-z][a-z0-9-]*`, values up to
     1024 characters. The player still validates each one with the engine.
+  - An option with a list of choices takes only those. `date-format` is one: `%A, %d %B, %Y %X` (day and time, the
+    default), `%A, %d %B, %Y` (day) and `%B %Y` (month), for a history that knows no exact times. A player without it
+    (0.2.0-beta.12 and earlier) ignores it and shows the day and time.
+  - `controls` is the player's own: a page that embeds the player and hands the log over by `postMessage` may ask for
+    `simple`, which leaves play and seek in a row under the picture and hides the title, back, recording, settings,
+    speed, counts and "Play again". The page then offers those itself where it wants them. It changes nothing in a
+    link, a window of its own or an older player.
   - The title is at most 200 characters, with no control or bidirectional-override characters.
     The player shows it as text only.
   - Unknown or repeated keys are refused. A player refuses the whole link then, so a page adds a key only
@@ -40,6 +47,9 @@ https://viewer.example/#src=<log URL>&title=<text>&avatars=<avatar data URL>&sha
   page's address with the view's options in its fragment (`https://site.example/github/owner/repo#seconds-per-day=1`),
   instead of the player's own long link. The page reads them and hands them back as `options`. The player opens
   nothing from it. A player without it (0.2.0-beta.5 and earlier) refuses the whole link.
+
+A live event, whose log grows while it plays, has its own link (`#live=…&key=…&title=…`) and poll, described in
+[live-events.md](live-events.md).
 
 ## Log bytes by postMessage
 
@@ -195,6 +205,14 @@ name seeds the default face and, without a tint, the colour.
 
 A page that only needs pictures can skip the preview and draw avatars itself from the player's avatar files
 ([custom-avatars.md](custom-avatars.md), "Static render").
+
+## The end of a replay
+
+Player → sender: `replay-ended`, with nothing in it, each time the replay on screen reaches its end and stops: when
+"Replay ended" and Play again show. A page that embeds the player may cover it then with what comes next. It also comes
+when the person drags to the end, never while recording or with `loop`, and it is not a count (see `playback_ended`
+below). A player older than 0.2.0-beta.13 never sends it, so such a page keeps a control of its own that does the same.
+An older sender's `parsePlayerMessage` returns a code for it, as for any type it does not know, and ignores it.
 
 ## Events for the sender
 

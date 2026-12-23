@@ -14,6 +14,7 @@ use gource_core::input::InputEvent;
 use gource_core::settings::{OptionEffect, OptionError, Settings};
 use gource_core::sim::Simulation;
 use gource_core::view::{BrandView, SceneView};
+use gource_render::background::{BackgroundImage, MAX_BACKGROUNDS};
 use gource_render::{Backend, BackendStats, Frame, FrameBuilder};
 use gource_sources::{BatchError, BatchSummary, apply_batch};
 
@@ -148,6 +149,21 @@ pub struct Overlay {
     pub card: [String; 3],
 }
 
+/// Longest side of a background image, in pixels (the page scales larger
+/// images down before it hands them over).
+pub const MAX_BACKGROUND_SIDE: u32 = 4096;
+
+/// A background key: empty (the whole view) or one top-level directory
+/// name, as a `repo-areas` cell has it: at most 201 characters, no `/`, no
+/// control characters.
+pub fn background_key_ok(key: &str) -> bool {
+    key.is_empty()
+        || (key.chars().count() <= 201
+            && key != "."
+            && key != ".."
+            && !key.chars().any(|c| c == '/' || c.is_control()))
+}
+
 /// `GourceApp` without the JavaScript bindings.
 pub struct Engine<B: Backend, C: Clock> {
     log: EventLog,
@@ -193,11 +209,19 @@ pub struct Engine<B: Backend, C: Clock> {
     completed_passes: u32,
 }
 
+/// The player's simulation: file sleeping on (#234: settled files skip
+/// their logic; the run is bit-identical to the reference path).
+fn playback_simulation(settings: Settings) -> Simulation {
+    let mut sim = Simulation::new(settings);
+    sim.enable_file_sleep();
+    sim
+}
+
 impl<B: Backend, C: Clock> Engine<B, C> {
     pub fn new(backend: B, clock: C, settings: Settings) -> Self {
         Engine {
             log: EventLog::new(),
-            sim: Simulation::new(settings),
+            sim: playback_simulation(settings),
             view: SceneView::default(),
             overlay: None,
             builder: FrameBuilder::new(),
@@ -337,6 +361,19 @@ impl<B: Backend, C: Clock> Engine<B, C> {
         if self.speed_is_auto() {
             self.choose_speed();
         }
+    }
+
+    /// Live mode (viewer#252): hold the clock at least at `floor` unix
+    /// seconds, or `None` to end live mode (see
+    /// [`gource_core::sim::Simulation::set_live_floor`]).
+    pub fn set_live_floor(&mut self, floor: Option<i64>) {
+        self.sim.set_live_floor(floor);
+    }
+
+    /// The display cap: above `cap` files (0: none) those unchanged for
+    /// longest leave the tree; the log keeps every commit.
+    pub fn set_file_cap(&mut self, cap: usize) {
+        self.sim.set_file_cap(cap);
     }
 
     // --- loop ---
@@ -652,6 +689,77 @@ impl<B: Backend, C: Clock> Engine<B, C> {
         self.sim.suited_seconds_per_day(&self.log)
     }
 
+    /// A background image of `width × height` pixels for `key` (viewer#232):
+    /// empty for the whole view, else the name of a `repo-areas` cell (a
+    /// top-level directory, `owner:repo`). Returns the backend slot the
+    /// caller puts its pixels in, the key's own slot when it had one; `None`
+    /// for a key that names no possible cell, a size of 0 or over
+    /// [`MAX_BACKGROUND_SIDE`], or a full set.
+    ///
+    /// Viewer state, not an option: settings, links and recipes never hold
+    /// it.
+    pub fn set_background(&mut self, key: &str, width: u32, height: u32) -> Option<u8> {
+        if !background_key_ok(key)
+            || width == 0
+            || height == 0
+            || width > MAX_BACKGROUND_SIDE
+            || height > MAX_BACKGROUND_SIDE
+        {
+            return None;
+        }
+        let mut list = self.builder.backgrounds().to_vec();
+        let slot = match list.iter().position(|b| b.key == key) {
+            Some(i) => {
+                list[i].width = width;
+                list[i].height = height;
+                list[i].slot
+            }
+            None => {
+                let slot =
+                    (0..MAX_BACKGROUNDS as u8).find(|s| list.iter().all(|b| b.slot != *s))?;
+                list.push(BackgroundImage {
+                    key: key.to_string(),
+                    width,
+                    height,
+                    slot,
+                });
+                slot
+            }
+        };
+        self.builder.set_backgrounds(&list);
+        Some(slot)
+    }
+
+    /// Remove `key`'s background image; returns the slot it had.
+    pub fn clear_background(&mut self, key: &str) -> Option<u8> {
+        let mut list = self.builder.backgrounds().to_vec();
+        let i = list.iter().position(|b| b.key == key)?;
+        let slot = list.remove(i).slot;
+        self.builder.set_backgrounds(&list);
+        Some(slot)
+    }
+
+    /// The background images by key and slot.
+    pub fn backgrounds(&self) -> &[BackgroundImage] {
+        self.builder.backgrounds()
+    }
+
+    /// Use `images` as the background list (a recording takes the live one).
+    pub fn set_backgrounds(&mut self, images: &[BackgroundImage]) {
+        self.builder.set_backgrounds(images);
+    }
+
+    /// The `repo-areas` cells of the last extracted frame, by name in order
+    /// (empty with the option off; the root's own files are left out).
+    pub fn area_names(&self) -> Vec<String> {
+        let view = &self.view;
+        view.areas
+            .iter()
+            .map(|a| view.str(a.name).to_string())
+            .filter(|n| !n.is_empty())
+            .collect()
+    }
+
     /// Viewer state, not an option: see `Simulation::set_camera_focus`.
     pub fn set_camera_focus(&mut self, dir: &str) {
         self.sim.set_camera_focus(dir);
@@ -727,14 +835,14 @@ impl<B: Backend, C: Clock> Engine<B, C> {
         out.push_str("{\"title\":");
         push_json_str(&mut out, title);
         out.push_str(",\"owner\":");
-        push_json_str(&mut out, self.log.str(node.owner));
+        push_json_str(&mut out, &self.log.display_name(node.owner).to_string());
         out.push_str(",\"actor\":");
-        push_json_str(&mut out, self.log.str(node.actor));
+        push_json_str(&mut out, &self.log.display_name(node.actor).to_string());
         out.push_str(",\"action\":");
         push_json_str(&mut out, action);
         out.push_str(",\"target\":");
         match node.target {
-            Some(id) => push_json_str(&mut out, self.log.str(id)),
+            Some(id) => push_json_str(&mut out, &self.log.display_name(id).to_string()),
             None => out.push_str("null"),
         }
         // Decimal text avoids rounding extreme replay ages in JavaScript.
@@ -972,6 +1080,56 @@ mod tests {
 
     fn passes(e: &Engine<FakeBackend, TestClock>, expected: u32) {
         assert_eq!(e.status().completed_passes, expected);
+    }
+
+    #[test]
+    fn background_images_take_slots_by_key_and_draw_once_each() {
+        assert!(background_key_ok(""));
+        assert!(background_key_ok("o:a"));
+        for bad in ["o/a", "..", ".", "a\nb", &"x".repeat(202)] {
+            assert!(!background_key_ok(bad), "{bad:?}");
+        }
+        let mut e = playback("1230000000|o/a|A|/o:a/x.c\n1230000000|o/b|A|/o:b/y.c\n");
+        e.finish_log(0.0);
+        assert_eq!(e.set_background("", 640, 360), Some(0));
+        assert_eq!(e.set_background("o:b", 10, 10), Some(1));
+        // the same key keeps its slot; a freed slot is reused
+        assert_eq!(e.set_background("o:b", 20, 10), Some(1));
+        assert_eq!(e.backgrounds()[1].width, 20);
+        assert_eq!(e.set_background("o/b", 10, 10), None);
+        assert_eq!(e.set_background("o:c", 0, 10), None);
+        assert_eq!(e.set_background("o:c", 10, MAX_BACKGROUND_SIDE + 1), None);
+        assert_eq!(e.clear_background(""), Some(0));
+        assert_eq!(e.clear_background(""), None);
+        assert_eq!(e.set_background("o:a", 10, 10), Some(0));
+        for i in 0..MAX_BACKGROUNDS - 2 {
+            assert!(e.set_background(&format!("o:r{i}"), 1, 1).is_some());
+        }
+        assert_eq!(e.set_background("o:full", 1, 1), None);
+
+        // drawn only with repo-areas on, under the area that has an image
+        e.set_option("repo-areas", "true").unwrap();
+        e.step(120).unwrap();
+        assert_eq!(e.area_names(), ["o:a", "o:b"]);
+        let drawn: Vec<u8> = e
+            .frame_data()
+            .commands
+            .iter()
+            .filter_map(|c| match c.texture {
+                gource_render::TextureId::Background(slot) => Some(slot),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(drawn, [0, 1]);
+        e.set_option("repo-areas", "false").unwrap();
+        e.step(1).unwrap();
+        assert!(e.area_names().is_empty());
+        assert!(
+            e.frame_data()
+                .commands
+                .iter()
+                .all(|c| !matches!(c.texture, gource_render::TextureId::Background(_)))
+        );
     }
 
     #[test]
@@ -1395,6 +1553,61 @@ mod tests {
         assert!(!e.key("s", true, false, true));
         assert!(!e.key("Escape", true, false, false));
         assert!(!e.key("F5", true, false, false));
+    }
+
+    #[test]
+    fn pr_hover_and_text_box_draw_uncertain_people_as_labels() {
+        // viewer#233, through the real parser and batch decoder.
+        use crate::record::json;
+        use gource_core::glam::Vec2;
+        let (a, b) = ("a".repeat(64), "b".repeat(64));
+        let path = "/src/.pull-requests/#7 Proposal";
+        let rich = "pr=7;pr-created=-86400;pr-state=open";
+        let log = format!(
+            "1|unknown-author-{a}|A|{path}||ev=pr-opened;{rich};pr-author=unknown-owner-{a};pr-initial=1\n\
+             1|contributor-{a}|M|{path}||ev=pr-review-requested;{rich};pr-author=unknown-owner-{a};pr-initial=0;pr-target=contributor-{b}\n"
+        );
+        let mut e = engine();
+        e.resize(390.0, 384.0, 1.0).unwrap();
+        e.set_option("hide", "users").unwrap();
+        e.set_option("seconds-per-day", "86400").unwrap();
+        e.set_option("auto-skip-seconds", "-1").unwrap();
+        e.begin_log();
+        for batch in batches(&log, 37) {
+            e.append_batch(&batch).unwrap();
+        }
+        e.finish_log(log.len() as f64);
+        assert_eq!(e.log.pr_changes().len(), 2);
+        e.set_fixed_dt(1.0 / 60.0);
+        e.step(120).unwrap();
+        let file = e.view.files.first().expect("typed proposal is visible");
+        let pointer = e
+            .view
+            .camera
+            .project(Vec2::new(390.0, 384.0), file.pos.extend(0.0));
+        e.pointer_move(pointer.x as f64, pointer.y as f64, 0);
+        e.step(0).unwrap();
+        let hover = json::parse(&e.pr_hover()).unwrap();
+        // Log order: the opener, then the owner, then the requester and its target.
+        assert_eq!(
+            hover.get("owner").unwrap().as_str(),
+            Some("Unknown user #2")
+        );
+        assert_eq!(hover.get("actor").unwrap().as_str(), Some("Contributor #1"));
+        assert_eq!(
+            hover.get("target").unwrap().as_str(),
+            Some("Contributor #2")
+        );
+        let textbox = e.view.hud.textbox.as_ref().expect("pointer picks proposal");
+        let lines: Vec<&str> = textbox.lines.iter().map(|&l| e.view.str(l)).collect();
+        for line in [
+            "Owner: Unknown user #2",
+            "Last actor: Contributor #1",
+            "Requested: Contributor #2",
+        ] {
+            assert!(lines.contains(&line), "{line}: {lines:?}");
+        }
+        assert!(!e.view.text.contains(&a) && !e.view.text.contains(&b));
     }
 
     #[test]

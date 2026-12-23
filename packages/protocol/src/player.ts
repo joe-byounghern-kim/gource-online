@@ -113,6 +113,12 @@ export type PlayerMessage = Envelope & (
    */
   | { type: 'event'; event: AnalyticsEvent; props: Readonly<Record<string, PropValue>> }
   /**
+   * Player to sender: the replay on screen reached its end and stopped there, by playing or by the person moving to it,
+   * so a page that embeds the player may show what comes next. Sent again each time; never while a recording runs or
+   * with `loop`. It carries nothing, and is not a count: `playback_ended` says how the whole session went.
+   */
+  | { type: 'replay-ended' }
+  /**
    * Player to sender, just before `ready`: the features of `PLAYER_FEATURES` this player has. An old player sends
    * none, so a sender sends the messages of a feature only to a player that announced it.
    */
@@ -381,7 +387,7 @@ export function parsePlayerMessage(data: unknown): { message: PlayerMessage } | 
   const id = (value: unknown) => typeof value === 'string' && HANDOFF_ID.test(value);
   let ok: boolean;
   switch (data.type) {
-    case 'ready': ok = exactKeys(data, base); break;
+    case 'ready': case 'replay-ended': ok = exactKeys(data, base); break;
     case 'begin':
       ok = exactKeys(data, [...base, 'id', 'bytes', 'chunk_bytes', 'chunks', 'options'], ['title', 'partial']) && id(data.id)
         && (data.partial === undefined || data.partial === true)
@@ -471,7 +477,7 @@ export class PlayerHandoffReceiver {
     // A sender that gives up says so for its handoff; the player's own messages change nothing.
     if (message.type === 'error' && this.begin && message.id === this.begin.id) return this.fail(message.code, message.id);
     if (message.type === 'ready' || message.type === 'ack' || message.type === 'error' || message.type === 'event'
-      || message.type === 'features') return { kind: 'ignored' };
+      || message.type === 'features' || message.type === 'replay-ended') return { kind: 'ignored' };
     // The avatar preview's messages are another mode's (apps/player, `?avatar-preview`).
     if (message.type === 'avatar-preview' || message.type === 'avatar-preview-ready' || message.type === 'avatar-preview-state') {
       return { kind: 'ignored' };

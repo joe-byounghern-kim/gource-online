@@ -6,6 +6,24 @@
 .record-btn .icon-record {
   color: var(--red);
 }
+/* The word beside the icon on a wide window; a narrow one shows the icon alone. */
+.record-btn-label {
+  display: none;
+}
+@media (min-width: 900px) {
+  .viewer-tools .icon-btn.record-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    width: auto;
+    padding: 0 12px 0 9px;
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .record-btn-label {
+    display: inline;
+  }
+}
 .record-btn.is-disabled {
   opacity: 0.45;
   cursor: default;
@@ -63,7 +81,7 @@
 }
 .rec-dialog.is-dropping {
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgba(90, 169, 255, 0.35), var(--shadow);
+  box-shadow: 0 0 0 3px rgba(46, 230, 224, 0.35), var(--shadow);
 }
 
 .rec-head {
@@ -354,9 +372,9 @@
   border-color: rgba(255, 255, 255, 0.32);
 }
 .rec-format-btn[aria-pressed='true'] {
-  background: rgba(90, 169, 255, 0.16);
+  background: rgba(46, 230, 224, 0.16);
   border-color: var(--accent);
-  box-shadow: inset 0 0 0 1px rgba(90, 169, 255, 0.28);
+  box-shadow: inset 0 0 0 1px rgba(46, 230, 224, 0.28);
 }
 .rec-format-top {
   display: flex;
@@ -440,7 +458,7 @@ fieldset.rec-card-box legend {
   accent-color: var(--accent);
 }
 .rec-pill-radio:has(input:checked) {
-  background: rgba(90, 169, 255, 0.16);
+  background: rgba(46, 230, 224, 0.16);
   border-color: var(--accent);
   color: var(--text);
   font-weight: 550;

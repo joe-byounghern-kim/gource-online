@@ -26,6 +26,7 @@ test('panel controls call set_option with Gource option names', async ({ page })
   await openViewer(page);
   const before = (await setOptionCalls(page)).length;
   await page.getByRole('button', { name: 'Settings' }).click();
+  await page.locator('.panel-more > summary').click();
   const panel = page.locator('#control-panel');
   await expect(panel).toBeVisible();
 
@@ -84,6 +85,7 @@ test('panel controls call set_option with Gource option names', async ({ page })
 test('filters apply all filter options and restart the simulation', async ({ page }) => {
   await openViewer(page);
   await page.getByRole('button', { name: 'Settings' }).click();
+  await page.locator('.panel-more > summary').click();
   const panel = page.locator('#control-panel');
   await panel.locator('[data-section="filters"] > summary').click();
   const apply = panel.getByRole('button', { name: 'Apply filters' });
@@ -128,6 +130,7 @@ test('filters apply all filter options and restart the simulation', async ({ pag
 test('a failed filter Apply leaves the engine, the panel and the link as they were', async ({ page }) => {
   await openViewer(page);
   await page.getByRole('button', { name: 'Settings' }).click();
+  await page.locator('.panel-more > summary').click();
   const panel = page.locator('#control-panel');
   await panel.locator('[data-section="filters"] > summary').click();
   await panel.locator('[data-option="file-filter"]').fill('mod1/');
@@ -176,6 +179,7 @@ test('a link restores settings into the engine and the panel', async ({ page }) 
   expect(methods.lastIndexOf('set_option')).toBeLessThan(methods.indexOf('begin_log'));
 
   await page.getByRole('button', { name: 'Settings' }).click();
+  await page.locator('.panel-more > summary').click();
   const panel = page.locator('#control-panel');
   await expect(panel.locator('[data-option="bloom-intensity"]')).toHaveValue('1.25');
   await expect(panel.locator('[data-option="camera-mode"]')).toHaveValue('track');
@@ -204,6 +208,7 @@ test('a link restores settings into the engine and the panel', async ({ page }) 
 test('the Custom avatars switch turns custom avatars off and back on, and a link keeps it', async ({ page }) => {
   await openViewer(page);
   await page.getByRole('button', { name: 'Settings' }).click();
+  await page.locator('.panel-more > summary').click();
   const panel = page.locator('#control-panel');
   await panel.locator('details[data-section="visibility"]').evaluate((d) => ((d as HTMLDetailsElement).open = true));
   const chip = panel.locator('label.toggle-chip', { hasText: 'Custom avatars' });
@@ -216,6 +221,7 @@ test('the Custom avatars switch turns custom avatars off and back on, and a link
   await expect(page.locator('[data-screen="viewer"]')).toBeVisible();
   await expect.poll(() => page.evaluate(() => window.__gource?.app.get_option('hide'))).toBe('avatars');
   await page.getByRole('button', { name: 'Settings' }).click();
+  await page.locator('.panel-more > summary').click();
   await panel.locator('details[data-section="visibility"]').evaluate((d) => ((d as HTMLDetailsElement).open = true));
   await expect(chip.locator('input')).toBeChecked();
   await chip.click();
@@ -249,6 +255,7 @@ test('the pull request controls of a log never ask a server for anything, and th
   await page.goto(playing('/import.log', { hide: 'pull-requests' }));
   await expect(page.locator('[data-screen="viewer"]')).toBeVisible();
   await page.getByRole('button', { name: 'Settings' }).click();
+  await page.locator('.panel-more > summary').click();
   await page.locator('#control-panel [data-section="visibility"] > summary').click();
   await expect(page.locator('#opt-hide-pull-requests')).not.toBeChecked();
   await page.locator('#opt-pull-request-mode').selectOption('full');
@@ -290,6 +297,7 @@ test('a speed of one\'s own shows as a fourth choice, until one of the three is 
   // Gource's default is not the player's: the link holds it.
   await expect.poll(() => link(page).get('o.seconds-per-day')).toBe('10');
   await page.getByRole('button', { name: 'Settings' }).click();
+  await page.locator('.panel-more > summary').click();
   const panel = page.locator('#control-panel');
   const value = panel.locator('[data-control="seconds-per-day"] .range-value');
   await expect(value).toHaveText('10 s');
@@ -320,7 +328,8 @@ test('a speed the engine refuses in a link leaves the suited one', async ({ page
 });
 
 test('dragging the seek bar holds playback where the pointer is', async ({ page }) => {
-  await openViewer(page);
+  // Keep the day-long gaps from auto-skipping to the end before the first click.
+  await openViewer(page, { 'auto-skip-seconds': '30' });
   const seek = page.locator('.seek');
   const play = page.locator('.play-btn');
   const time = page.locator('[data-stat="time"]');
@@ -361,7 +370,8 @@ test('dragging the seek bar holds playback where the pointer is', async ({ page 
 });
 
 test('a slow seek waits until the seek bar is let go', async ({ page }) => {
-  await openViewer(page);
+  // Keep Play again from moving the bar between measuring it and pressing the mouse.
+  await openViewer(page, { 'auto-skip-seconds': '30' });
   await page.evaluate(() => {
     const app = window.__gource!.app;
     const seek = app.seek.bind(app);
@@ -385,7 +395,8 @@ test('a slow seek waits until the seek bar is let go', async ({ page }) => {
 });
 
 test('playback controls, seek tooltip and input forwarding', async ({ page }) => {
-  await openViewer(page);
+  // Keep the day-long gaps from auto-skipping to the end before the first click.
+  await openViewer(page, { 'auto-skip-seconds': '30' });
   const play = page.locator('.play-btn');
   await expect(play).toHaveAttribute('aria-label', 'Pause');
   await play.click();
@@ -421,6 +432,7 @@ test('playback controls, seek tooltip and input forwarding', async ({ page }) =>
 
   // Keys typed into the panel are not forwarded.
   await page.getByRole('button', { name: 'Settings' }).click();
+  await page.locator('.panel-more > summary').click();
   await page.locator('[data-section="visibility"] > summary').click();
   const keysBefore = (await engineCalls(page, 'key')).length;
   await page.locator('[data-option="title"]').fill('');
@@ -541,10 +553,10 @@ test.describe('keyboard', () => {
     await expect(page.locator('#canvas-keys')).toHaveCSS('opacity', '1');
     expect(await canvas.evaluate((el) => getComputedStyle(el).outlineStyle)).toBe('solid');
 
-    // Shift+Tab moves focus to the toolbar before the canvas, and is not sent.
+    // Shift+Tab moves focus to the toolbar before the canvas (its last button, Settings), and is not sent.
     const before = (await keyCalls(page)).length;
     await page.keyboard.press('Shift+Tab');
-    await expect(page.getByRole('button', { name: 'Help' })).toBeFocused();
+    await expect(page.getByRole('button', { name: 'Settings', exact: true })).toBeFocused();
     expect((await keyCalls(page)).slice(before).filter(([k]) => k === 'Tab')).toEqual([]);
 
     // From the toolbar, Tab reaches the canvas again; Esc then moves on to the playback bar.
@@ -666,3 +678,28 @@ test.describe('touch', () => {
     expect((await engineCalls(page, 'pointer_move')).at(-1)?.args[2]).toBe(0);
   });
 });
+
+test('a link picks the date\'s format from the listed choices only', async ({ page }) => {
+  await openViewer(page, { 'date-format': '%B %Y' });
+  expect(await setOptionCalls(page)).toContainEqual(['date-format', '%B %Y']);
+  expect(link(page).get('o.date-format')).toBe('%B %Y');
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await page.locator('.panel-more > summary').click();
+  await page.locator('#control-panel [data-section="visibility"] > summary').click();
+  const date = page.locator('#control-panel [data-option="date-format"]');
+  await expect(date.locator('option')).toHaveText(['Day and time', 'Day', 'Month']);
+  await expect(date).toHaveValue('%B %Y');
+  await date.selectOption('%A, %d %B, %Y');
+  await expect.poll(() => link(page).get('o.date-format')).toBe('%A, %d %B, %Y');
+});
+
+for (const value of ['free text', '%Y', '%B %Y ', '%n%n%n']) {
+  test(`a link's date format "${value}" is not one of the choices and is ignored`, async ({ page }) => {
+    const warnings: string[] = [];
+    page.on('console', (m) => { if (m.type() === 'warning') warnings.push(m.text()); });
+    await openViewer(page, { 'date-format': value });
+    expect((await setOptionCalls(page)).filter(([name]) => name === 'date-format')).toEqual([]);
+    expect(warnings.some((w) => w.includes('Ignoring option date-format='))).toBe(true);
+    await expect(page.locator('.seek')).toBeEnabled();
+  });
+}

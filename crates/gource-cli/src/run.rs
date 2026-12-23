@@ -12,6 +12,8 @@ pub const DT: OptionSpec = OptionSpec::value("--dt");
 pub const SEED: OptionSpec = OptionSpec::value("--seed");
 pub const WIDTH: OptionSpec = OptionSpec::value("--width");
 pub const HEIGHT: OptionSpec = OptionSpec::value("--height");
+/// File sleeping off: every file runs its logic (the reference path).
+pub const NO_SLEEP: OptionSpec = OptionSpec::switch("--no-sleep");
 
 /// Default seconds per frame, as the text the user could type.
 pub const DEFAULT_DT: &str = "1/60";
@@ -46,9 +48,10 @@ impl RunOptions {
         })
     }
 
-    /// A fresh simulation with the hash seed and viewport applied. Uses only
-    /// public fields and methods, so it works with any core behind the
-    /// `gource-core` contract.
+    /// A fresh simulation with the hash seed and viewport applied, and file
+    /// sleeping on (#234: settled files skip their logic; the run is
+    /// bit-identical). Uses only public fields and methods, so it works with
+    /// any core behind the `gource-core` contract.
     pub fn simulation(&self) -> Simulation {
         let mut settings = Settings::default();
         if let Some(seed) = self.seed {
@@ -56,6 +59,7 @@ impl RunOptions {
         }
         let mut sim = Simulation::new(settings);
         sim.set_viewport(self.width, self.height, 1.0);
+        sim.enable_file_sleep();
         sim
     }
 }

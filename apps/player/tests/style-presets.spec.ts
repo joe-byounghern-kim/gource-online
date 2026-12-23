@@ -31,6 +31,7 @@ const stored = (page: Page) => page.evaluate(() => localStorage.getItem('gource.
 /** Clicks the panel's chip that hides the mouse, in its section. */
 async function clickMouseChip(page: Page): Promise<void> {
   const panel = page.locator('#control-panel');
+  await panel.locator('.panel-more > summary').click();
   await panel.locator('details[data-section="visibility"]').evaluate((d) => ((d as HTMLDetailsElement).open = true));
   await panel.locator('label.toggle-chip', { hasText: /^Mouse$/ }).click();
 }
@@ -68,6 +69,7 @@ test('the picker sets every style option, shows Custom after a change, and Defau
   expect(await stored(page)).toBe('calm');
 
   // Any option a style sets, changed: Custom, a state and not a choice.
+  await page.locator('.panel-more > summary').click();
   await page.locator('[data-option="bloom-intensity"]').fill('1');
   await expect(choice(style, 'Custom')).toBeChecked();
   await expect(choice(style, 'Custom')).toBeDisabled();
@@ -382,7 +384,7 @@ test('the record dialog offers built-in styles separately from saved browser set
     'bloom-intensity': '0.3',
     'max-user-speed': '250',
     'disable-auto-rotate': 'true',
-    'background-colour': '1A1A1A',
+    'background-colour': '0B0C0E',
     'font-scale': '',
   });
   await expect(presets.locator('option:not([disabled])')).toHaveText(['quiet']);

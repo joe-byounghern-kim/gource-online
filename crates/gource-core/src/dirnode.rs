@@ -38,26 +38,88 @@
 
 use glam::{Vec2, Vec3, Vec4};
 
-use crate::arena::Id;
+use crate::arena::{Arena, Id};
 use crate::bounds::Bounds2D;
 use crate::file::FileId;
 use crate::frustum::Frustum;
 use crate::hash::vec2_hash;
 use crate::quadtree::QuadTree;
+use crate::rand::RandStream;
 use crate::settings::Settings;
+use crate::sleep::{Check, Sleeper, Term};
 use crate::tree::DirTree;
 use crate::vectors::{PI, cpp_max, cpp_min, length, length2, normalise2, rotate_vec2};
 
 pub(crate) type DirId = Id<DirNode>;
 
 /// One node's numbers in [`DirTree::number_tree`]'s depth-first walk,
-/// indexed by arena slot.
+/// indexed by arena slot, with what the overlap pass reads of the node
+/// (`DirForceFunctor`): its position, radius and area, which do not change
+/// during the pass, and its dedupe stamp. The pass then reads one dense
+/// record per candidate instead of the node.
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub(crate) struct TourEntry {
     stamp: u32,
     generation: u32,
     enter: u32,
     exit: u32,
+    seen: u32,
+    radius: f32,
+    pos: Vec2,
+    area: Option<DirId>,
+}
+
+/// Tests: how often the overlap pass took a candidate the walk did not number.
+#[cfg(test)]
+pub(crate) static FALLBACK_HITS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+/// `isParent(node)` over the parent links: `node` is an ancestor of `d`.
+fn is_ancestor(dirs: &Arena<DirNode>, d: DirId, node: DirId) -> bool {
+    let mut cur = dirs[d].parent;
+    while let Some(p) = cur {
+        if p == node {
+            return true;
+        }
+        cur = dirs[p].parent;
+    }
+    false
+}
+
+/// `applyForceDir(node)` on positions and radii: the push of a node at
+/// `pos` with `radius` out of an overlapping one, added to `accel`.
+fn overlap_force(
+    pos: Vec2,
+    radius: f32,
+    other_pos: Vec2,
+    other_radius: f32,
+    rng: &mut RandStream,
+    accel: &mut Vec2,
+) {
+    let dir = other_pos - pos;
+
+    let posd2 = length2(dir);
+    let sumradius = radius + other_radius;
+
+    let distance2 = posd2 - sumradius * sumradius;
+
+    if distance2 > 0.0 {
+        return;
+    }
+
+    let posd = posd2.sqrt();
+
+    let distance = posd - radius - other_radius;
+
+    // resolve overlap (g++ evaluates the y argument first)
+    if (posd as f64) < 0.00001 {
+        let y = (rng.rand() % 100) - 50;
+        let x = (rng.rand() % 100) - 50;
+        *accel += normalise2(Vec2::new(x as f32, y as f32));
+        return;
+    }
+
+    *accel += distance * normalise2(dir);
 }
 
 /// Largest elasticity filter gain `dt * elasticity` (see
@@ -80,6 +142,10 @@ pub(crate) struct DirNode {
     pub(crate) parent: Option<DirId>,
     pub(crate) children: Vec<DirId>,
     pub(crate) files: Vec<FileId>,
+    /// File sleeping in skip mode: one record per file, in the same order
+    /// as `files`, or empty (then none of its files sleeps). See
+    /// [`crate::sleep::Sleeper`].
+    pub(crate) sleepers: Vec<Sleeper>,
 
     /// `getColour()`.
     pub(crate) col: Vec4,
@@ -117,6 +183,12 @@ pub(crate) struct DirNode {
 
     /// `DirForceFunctor::seen` membership stamp.
     pub(crate) force_seen: u32,
+
+    /// Port-only: the area root above this node (the child of the root `/`
+    /// it descends from, itself for one; the root itself while the root is
+    /// deeper than `/`), from the last [`DirTree::number_tree`]; `None` for
+    /// the root (`repo-areas`).
+    pub(crate) area: Option<DirId>,
 }
 
 impl DirNode {
@@ -193,6 +265,12 @@ impl DirNode {
     pub(crate) fn name_alpha(&self, settings: &Settings) -> Option<f32> {
         // the root has no name
         self.parent?;
+        self.area_name_alpha(settings)
+    }
+
+    /// `name_alpha` for a `repo-areas` area name, which the root has too
+    /// while it is deeper than `/` (the whole tree is one area then).
+    pub(crate) fn area_name_alpha(&self, settings: &Settings) -> Option<f32> {
         if settings.hide_dirnames {
             return None;
         }
@@ -280,6 +358,7 @@ impl DirTree {
             parent: None,
             children: Vec::new(),
             files: Vec::new(),
+            sleepers: Vec::new(),
             col: Vec4::ZERO,
             spos: Vec2::ZERO,
             pos: Vec2::ZERO,
@@ -301,6 +380,7 @@ impl DirTree {
             node_normal: Vec2::ZERO,
             quad_item_bounds: Bounds2D::default(),
             force_seen: 0,
+            area: None,
         });
 
         self.change_path(id, abspath);
@@ -330,6 +410,10 @@ impl DirTree {
         let Some(node) = self.dirs.remove(d) else {
             return;
         };
+        debug_assert!(
+            node.sleepers.iter().all(|s| !s.is_asleep()),
+            "a deleted directory still had a sleeping file"
+        );
         for child in node.children {
             self.delete_dir(child);
         }
@@ -362,6 +446,7 @@ impl DirTree {
         for &f in shown {
             if let Some(file) = self.files.get_mut(f) {
                 file.pawn.pos = file.dest * file.distance;
+                self.wake_file(f);
             }
         }
         new
@@ -398,7 +483,9 @@ impl DirTree {
     /// One layout tick: the directories make room for each other. Files keep
     /// their age and their place in the directory.
     pub(crate) fn settle(&mut self, dt: f32, settings: &Settings) {
+        self.areas_on = settings.repo_areas;
         self.push_dirs();
+        self.layout_areas(dt);
         self.settle_dir(self.root, dt, settings.elasticity);
     }
 
@@ -596,6 +683,18 @@ impl DirTree {
             let node = &mut self.dirs[d];
             if let Some(pos) = node.files.iter().position(|&x| x == f) {
                 node.files.remove(pos);
+                if !node.sleepers.is_empty() {
+                    // keep the sleepers parallel: the files after `pos` move
+                    // down one
+                    debug_assert_eq!(node.sleepers.len(), node.files.len() + 1);
+                    let mut gone = node.sleepers.remove(pos);
+                    if let Some(s) = self.sleep.as_deref_mut() {
+                        s.wake_sleeper(&mut gone, &mut self.files[f].pawn.elapsed);
+                        for (i, &g) in node.files.iter().enumerate().skip(pos) {
+                            s.set_slot(g, i);
+                        }
+                    }
+                }
                 if !hidden {
                     node.visible_count -= 1;
                 }
@@ -686,6 +785,12 @@ impl DirTree {
             let hidden = self.files[f].is_hidden();
             let node = &mut self.dirs[d];
             node.files.push(f);
+            if !node.sleepers.is_empty() {
+                node.sleepers.push(Sleeper::AWAKE);
+                if let Some(s) = self.sleep.as_deref_mut() {
+                    s.set_slot(f, node.files.len() - 1);
+                }
+            }
             if !hidden {
                 node.visible_count += 1;
             }
@@ -715,6 +820,7 @@ impl DirTree {
         for i in 0..self.dirs[d].files.len() {
             let other = self.dirs[d].files[i];
             if fpath.starts_with(self.files[other].fullpath.as_str()) {
+                self.wake_file(other);
                 self.files[other].remove_forced();
                 break;
             }
@@ -861,49 +967,23 @@ impl DirTree {
         if node == d {
             return;
         }
-
-        let this = &self.dirs[d];
-        let other = &self.dirs[node];
-
-        let dir = other.pos - this.pos;
-
-        let posd2 = length2(dir);
-        let myradius = this.dir_radius;
-        let your_radius = other.dir_radius;
-
-        let sumradius = myradius + your_radius;
-
-        let distance2 = posd2 - sumradius * sumradius;
-
-        if distance2 > 0.0 {
-            return;
-        }
-
-        let posd = posd2.sqrt();
-
-        let distance = posd - myradius - your_radius;
-
-        // resolve overlap (g++ evaluates the y argument first)
-        if (posd as f64) < 0.00001 {
-            let y = (self.overlap_rng.rand() % 100) - 50;
-            let x = (self.overlap_rng.rand() % 100) - 50;
-            self.dirs[d].accel += normalise2(Vec2::new(x as f32, y as f32));
-            return;
-        }
-
-        self.dirs[d].accel += distance * normalise2(dir);
+        let (pos, radius) = (self.dirs[d].pos, self.dirs[d].dir_radius);
+        let (other_pos, other_radius) = (self.dirs[node].pos, self.dirs[node].dir_radius);
+        let mut accel = self.dirs[d].accel;
+        overlap_force(
+            pos,
+            radius,
+            other_pos,
+            other_radius,
+            &mut self.overlap_rng,
+            &mut accel,
+        );
+        self.dirs[d].accel = accel;
     }
 
     /// `isParent(node)`: `node` is an ancestor of `d`.
     pub(crate) fn is_parent(&self, d: DirId, node: DirId) -> bool {
-        let mut cur = self.dirs[d].parent;
-        while let Some(p) = cur {
-            if p == node {
-                return true;
-            }
-            cur = self.dirs[p].parent;
-        }
-        false
+        is_ancestor(&self.dirs, d, node)
     }
 
     /// Number every node reachable from the root in depth-first order, so
@@ -924,6 +1004,9 @@ impl DirTree {
         if !self.dirs.contains(root) {
             return;
         }
+        // repo-areas: below the root `/` each child is its own area; below
+        // a deeper root the tree is one
+        let root_split = self.dirs[root].abspath == "/";
         let mut counter = 0u32;
         self.enter(root, stamp, &mut counter);
         let mut stack = std::mem::take(&mut self.scratch_tour);
@@ -944,6 +1027,15 @@ impl DirTree {
                     break;
                 }
                 self.enter(c, stamp, &mut counter);
+                let area = if n != root {
+                    self.dirs[n].area
+                } else if root_split {
+                    Some(c)
+                } else {
+                    Some(root)
+                };
+                self.dirs[c].area = area;
+                self.tour[c.index as usize].area = area;
                 stack.push((c, 0));
             } else {
                 self.tour[n.index as usize].exit = counter;
@@ -961,13 +1053,56 @@ impl DirTree {
         if self.tour.len() <= i {
             self.tour.resize(i + 1, TourEntry::default());
         }
+        let node = &self.dirs[d];
         self.tour[i] = TourEntry {
             stamp,
             generation: d.generation,
             enter: *counter,
             exit: u32::MAX,
+            seen: 0,
+            radius: node.dir_radius,
+            pos: node.pos,
+            area: node.area,
         };
         *counter += 1;
+    }
+
+    /// Copy every numbered node's position and radius into its record
+    /// again: the overlap pass reads them there, so a caller that moves the
+    /// nodes and keeps the numbering (the sliced settle of
+    /// `RecordPreparation`) refreshes them before each pass.
+    pub(crate) fn refresh_force_records(&mut self) {
+        if !self.tour_valid {
+            return;
+        }
+        let stamp = self.tour_stamp;
+        for (d, node) in self.dirs.iter() {
+            if let Some(t) = self.tour.get_mut(d.index as usize)
+                && t.stamp == stamp
+                && t.generation == d.generation
+            {
+                t.pos = node.pos;
+                t.radius = node.dir_radius;
+            }
+        }
+    }
+
+    /// Whether the overlap pass reads the numbered records.
+    fn force_records(&self) -> bool {
+        #[cfg(test)]
+        if self.slow_forces {
+            return false;
+        }
+        self.tour_valid
+    }
+
+    /// Debug builds: `t`, `d`'s record, holds the node's current position,
+    /// radius and area.
+    fn record_is_current(&self, d: DirId, t: &TourEntry) -> bool {
+        let node = &self.dirs[d];
+        t.pos.to_array().map(f32::to_bits) == node.pos.to_array().map(f32::to_bits)
+            && t.radius.to_bits() == node.dir_radius.to_bits()
+            && t.area == node.area
     }
 
     /// `d`'s numbering in the current walk.
@@ -1005,6 +1140,12 @@ impl DirTree {
         let Some(parent) = self.dirs[d].parent else {
             return;
         };
+        // repo-areas: an area root is placed by the area layout alone
+        if self.is_area_root(d) {
+            return;
+        }
+        let areas_split = self.areas_split();
+        let area = self.dirs[d].area;
 
         // DirForceFunctor
         self.force_stamp = self.force_stamp.wrapping_add(1);
@@ -1012,44 +1153,140 @@ impl DirTree {
             for (_, node) in self.dirs.iter_mut() {
                 node.force_seen = 0;
             }
+            for t in &mut self.tour {
+                t.seen = 0;
+            }
             self.force_stamp = 1;
         }
         let stamp = self.force_stamp;
         let bounds = self.dirs[d].quad_item_bounds;
         let mut loop_count = 0;
-        quadtree.visit_items_in_bounds(&bounds, &mut |other, node_count| {
-            if other == d {
-                return;
-            }
-            let Some(o) = self.dirs.get_mut(other) else {
-                return;
-            };
-            // An item in several leaves is visited once per leaf. The
-            // relation tests below depend only on (d, other), so judging it
-            // on the first visit and skipping the repeats gives the C++'s
-            // result (which tests first and dedupes after) without walking
-            // the ancestor chains again for every leaf.
-            if node_count != 1 {
-                if o.force_seen == stamp {
+        if self.force_records()
+            && let Some(&me) = self.tour_entry(d)
+        {
+            debug_assert!(self.record_is_current(d, &me), "stale force record");
+            // The same tests and pushes in the same order, on the dense
+            // records. With both nodes numbered, "other is the parent",
+            // "other's parent is d" and the two ancestor tests are the two
+            // interval tests (as in `is_parent_numbered`).
+            let Self {
+                dirs,
+                tour,
+                overlap_rng,
+                tour_stamp,
+                ..
+            } = self;
+            let tour_stamp = *tour_stamp;
+            let mut accel = dirs[d].accel;
+            quadtree.visit_items_in_bounds(&bounds, &mut |other, node_count| {
+                if other == d {
                     return;
                 }
-                o.force_seen = stamp;
-            }
-            if other == parent {
-                return;
-            }
-            if o.parent == Some(d) {
-                return;
-            }
-            if self.is_parent_numbered(d, other) {
-                return;
-            }
-            if self.is_parent_numbered(other, d) {
-                return;
-            }
-            self.apply_force_dir(d, other);
-            loop_count += 1;
-        });
+                let numbered = tour
+                    .get_mut(other.index as usize)
+                    .filter(|t| t.stamp == tour_stamp && t.generation == other.generation);
+                let (other_pos, other_radius) = match numbered {
+                    Some(t) => {
+                        if node_count != 1 {
+                            if t.seen == stamp {
+                                return;
+                            }
+                            t.seen = stamp;
+                        }
+                        if (t.enter < me.enter && me.exit < t.exit)
+                            || (me.enter < t.enter && t.exit < me.exit)
+                        {
+                            return;
+                        }
+                        if areas_split && t.area != area {
+                            return;
+                        }
+                        debug_assert!(
+                            dirs.get(other)
+                                .is_some_and(|o| t.pos.to_array().map(f32::to_bits)
+                                    == o.pos.to_array().map(f32::to_bits)
+                                    && t.radius.to_bits() == o.dir_radius.to_bits()
+                                    && t.area == o.area),
+                            "stale force record"
+                        );
+                        (t.pos, t.radius)
+                    }
+                    // not reached by this frame's walk: the node's own tests
+                    None => {
+                        #[cfg(test)]
+                        FALLBACK_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(o) = dirs.get_mut(other) else {
+                            return;
+                        };
+                        if node_count != 1 {
+                            if o.force_seen == stamp {
+                                return;
+                            }
+                            o.force_seen = stamp;
+                        }
+                        if other == parent || o.parent == Some(d) {
+                            return;
+                        }
+                        if is_ancestor(dirs, d, other) || is_ancestor(dirs, other, d) {
+                            return;
+                        }
+                        let o = &dirs[other];
+                        if areas_split && o.area != area {
+                            return;
+                        }
+                        (o.pos, o.dir_radius)
+                    }
+                };
+                overlap_force(
+                    me.pos,
+                    me.radius,
+                    other_pos,
+                    other_radius,
+                    overlap_rng,
+                    &mut accel,
+                );
+                loop_count += 1;
+            });
+            self.dirs[d].accel = accel;
+        } else {
+            quadtree.visit_items_in_bounds(&bounds, &mut |other, node_count| {
+                if other == d {
+                    return;
+                }
+                let Some(o) = self.dirs.get_mut(other) else {
+                    return;
+                };
+                // An item in several leaves is visited once per leaf. The
+                // relation tests below depend only on (d, other), so judging it
+                // on the first visit and skipping the repeats gives the C++'s
+                // result (which tests first and dedupes after) without walking
+                // the ancestor chains again for every leaf.
+                if node_count != 1 {
+                    if o.force_seen == stamp {
+                        return;
+                    }
+                    o.force_seen = stamp;
+                }
+                if other == parent {
+                    return;
+                }
+                if o.parent == Some(d) {
+                    return;
+                }
+                if self.is_parent_numbered(d, other) {
+                    return;
+                }
+                if self.is_parent_numbered(other, d) {
+                    return;
+                }
+                // repo-areas: nodes of other areas never push
+                if areas_split && self.dirs[other].area != area {
+                    return;
+                }
+                self.apply_force_dir(d, other);
+                loop_count += 1;
+            });
+        }
         self.dir_inner_loops += loop_count;
 
         // always call on parent no matter how far away
@@ -1064,8 +1301,11 @@ impl DirTree {
             node.accel += gravity * parent_dist * normalise2(parent_pos - node.pos);
         }
 
-        // push along the grandparent -> parent edge
-        if let Some(pparent) = self.dirs[parent].parent {
+        // push along the grandparent -> parent edge (not below an area
+        // root, whose children spread around it as the root's do)
+        if let Some(pparent) = self.dirs[parent].parent
+            && !(areas_split && pparent == self.root)
+        {
             let parent_pos = self.dirs[parent].pos;
             let parent_radius = self.dirs[parent].dir_radius;
             let parent_edge = parent_pos - self.dirs[pparent].pos;
@@ -1186,7 +1426,7 @@ impl DirTree {
     /// `move(dt)`: integrate the accumulated force (plus the optional
     /// elasticity term) and clear it. The root never moves.
     pub(crate) fn move_dir(&mut self, d: DirId, dt: f32, elasticity: f32) {
-        if self.dirs[d].parent.is_none() {
+        if self.dirs[d].parent.is_none() || self.is_area_root(d) {
             return;
         }
 
@@ -1234,10 +1474,11 @@ impl DirTree {
         let mut dist: f32 = 0.0;
 
         let file_diameter = self.config.file_diameter;
-        let node = &self.dirs[d];
+        let node = &mut self.dirs[d];
         let mut files_left = node.visible_count;
+        let shadow = self.sleep.is_some();
 
-        for &f in &node.files {
+        for (i, &f) in node.files.iter().enumerate() {
             let file = &mut self.files[f];
 
             if file.is_hidden() {
@@ -1246,7 +1487,19 @@ impl DirTree {
                 continue;
             }
 
-            file.dest = calc_file_dest(max_files, file_no);
+            let dest = calc_file_dest(max_files, file_no);
+            if shadow
+                && (dest.to_array().map(f32::to_bits) != file.dest.to_array().map(f32::to_bits)
+                    || dist.to_bits() != file.distance.to_bits())
+                && let Some(s) = self.sleep.as_deref_mut()
+            {
+                match node.sleepers.get_mut(i) {
+                    Some(sl) => s.wake_sleeper(sl, &mut file.pawn.elapsed),
+                    None if !s.skips() => s.wake(f, &mut file.pawn.elapsed),
+                    None => {}
+                }
+            }
+            file.dest = dest;
             file.distance = dist;
 
             files_left -= 1;
@@ -1304,6 +1557,157 @@ impl DirTree {
         for i in 0..self.dirs[d].children.len() {
             let child = self.dirs[d].children[i];
             self.dir_logic(child, dt, settings);
+        }
+
+        // calcColour()
+        self.dirs[d].col = col / ((fcount as f64 + 1.0) as f32);
+
+        let node = &mut self.dirs[d];
+        if node.visible {
+            node.since_node_visible += dt;
+        }
+        node.since_last_file_change += dt;
+        node.since_last_node_change += dt;
+    }
+
+    /// [`DirTree::dir_logic`] with the sleeping shadow watching (see
+    /// [`crate::sleep`]): the same floats in the same order, plus the
+    /// shadow's checks. A copy, so `dir_logic` itself stays as it was.
+    pub(crate) fn dir_logic_shadow(&mut self, d: DirId, dt: f32, settings: &Settings) {
+        self.place_dir(d, dt, settings.elasticity);
+
+        // calcColour() runs after the children in the C++; its sums are
+        // taken here instead, right after each file's logic. Nothing the
+        // children do touches this node's files or its change timer, so the
+        // floats and their order are the same, without a second pass over
+        // the files once the children's subtrees have evicted them from the
+        // cache.
+        let brightness = colour_brightness(self.dirs[d].since_last_node_change);
+        let mut col = Vec4::new(brightness, brightness, brightness, 1.0);
+        let mut fcount = 0;
+        let mut terms = self
+            .sleep
+            .as_deref_mut()
+            .map(|s| std::mem::take(&mut s.terms));
+
+        for i in 0..self.dirs[d].files.len() {
+            let f = self.dirs[d].files[i];
+            let file = &mut self.files[f];
+            let before = self.sleep.as_deref_mut().map(|s| s.before(f, file, dt));
+            let expired = file.logic(dt, settings);
+            let asleep = match (self.sleep.as_deref_mut(), before) {
+                (Some(s), Some(before)) => s.after(f, file, before, expired, dt, settings),
+                _ => false,
+            };
+            if !file.is_hidden() {
+                let filecol = file.colour() * brightness;
+                col += Vec4::new(filecol.x, filecol.y, filecol.z, file.alpha());
+                fcount += 1;
+                if let Some(terms) = terms.as_mut() {
+                    terms.push(Term {
+                        file: f.index,
+                        asleep,
+                        partial: col.to_array().map(f32::to_bits),
+                    });
+                }
+            }
+            // Gource scans gGourceRemovedFiles before pushing; the scan can
+            // never match: `expired` turns true only here, and touch_file and
+            // reset clear the queue entry together with the flag, so each
+            // file is queued at most once. Skipping it keeps an expiry burst
+            // linear.
+            if expired {
+                debug_assert!(!self.removed_files.contains(&f));
+                self.removed_files.push(f);
+            }
+        }
+
+        // The children reuse the shadow's scratch: hand it back first.
+        if let (Some(s), Some(mut t)) = (self.sleep.as_deref_mut(), terms) {
+            s.dir_colour(d, brightness, &t, col.to_array());
+            t.clear();
+            s.terms = t;
+        }
+
+        for i in 0..self.dirs[d].children.len() {
+            let child = self.dirs[d].children[i];
+            self.dir_logic_shadow(child, dt, settings);
+        }
+
+        // calcColour()
+        self.dirs[d].col = col / ((fcount as f64 + 1.0) as f32);
+
+        let node = &mut self.dirs[d];
+        if node.visible {
+            node.since_node_visible += dt;
+        }
+        node.since_last_file_change += dt;
+        node.since_last_node_change += dt;
+    }
+
+    /// [`DirTree::dir_logic`] with file sleeping skipping (see
+    /// [`crate::sleep`]): a sleeping file's logic does not run, and the
+    /// colour sum takes its term from its directory's sleeper record, so the
+    /// file is not loaded at all.
+    pub(crate) fn dir_logic_skip(&mut self, d: DirId, dt: f32, settings: &Settings) {
+        self.place_dir(d, dt, settings.elasticity);
+
+        // calcColour() sums as in dir_logic.
+        let brightness = colour_brightness(self.dirs[d].since_last_node_change);
+        let mut col = Vec4::new(brightness, brightness, brightness, 1.0);
+        let mut fcount = 0;
+
+        let Self {
+            dirs,
+            files,
+            sleep,
+            removed_files,
+            ..
+        } = self;
+        let s = sleep
+            .as_deref_mut()
+            .expect("dir_logic_skip runs with file sleeping on");
+        let node = &mut dirs[d];
+        if node.sleepers.len() != node.files.len() {
+            // first frame of this directory in skip mode: all awake
+            debug_assert!(node.sleepers.is_empty());
+            node.sleepers.resize(node.files.len(), Sleeper::AWAKE);
+            for (i, &f) in node.files.iter().enumerate() {
+                s.set_slot(f, i);
+            }
+        }
+        for (sl, &f) in node.sleepers.iter_mut().zip(&node.files) {
+            match s.check(sl, dt) {
+                Check::Asleep(colour) => {
+                    // a sleeping file is visible, settled and fully faded in:
+                    // `colour()` and `alpha()` are this colour and 1
+                    let filecol = colour * brightness;
+                    col += Vec4::new(filecol.x, filecol.y, filecol.z, 1.0);
+                    fcount += 1;
+                    continue;
+                }
+                Check::Woke(elapsed) => files[f].pawn.elapsed = elapsed,
+                Check::Awake => {}
+            }
+            let file = &mut files[f];
+            let pos = [file.pawn.pos.x.to_bits(), file.pawn.pos.y.to_bits()];
+            let expired = file.logic(dt, settings);
+            s.sleep_in(sl, file, pos, expired, dt, settings);
+            if !file.is_hidden() {
+                let filecol = file.colour() * brightness;
+                col += Vec4::new(filecol.x, filecol.y, filecol.z, file.alpha());
+                fcount += 1;
+            }
+            // see dir_logic
+            if expired {
+                debug_assert!(!removed_files.contains(&f));
+                removed_files.push(f);
+            }
+        }
+
+        for i in 0..self.dirs[d].children.len() {
+            let child = self.dirs[d].children[i];
+            self.dir_logic_skip(child, dt, settings);
         }
 
         // calcColour()

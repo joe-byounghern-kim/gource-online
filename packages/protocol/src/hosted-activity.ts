@@ -173,7 +173,7 @@ export const SNAPSHOT_OPTION_KEYS = Object.freeze([
   'highlight-dirs', 'highlight-users', 'highlight-user', 'file-extensions', 'user-scale',
   'file-idle-time', 'filename-time', 'file-filter', 'file-show-filter', 'user-filter',
   'user-show-filter', 'start-date', 'stop-date', 'ai-style', 'agent-key', 'ai-filter',
-  'decor-motion', 'user-style', 'max-files',
+  'decor-motion', 'user-style', 'max-files', 'repo-areas',
 ] as const);
 export const SNAPSHOT_RECORD_KEYS = Object.freeze([
   'record-framerate', 'record-viewport', 'record-ui-scale', 'record-format', 'record-layout',

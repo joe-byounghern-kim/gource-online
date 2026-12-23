@@ -3,7 +3,7 @@
 //! Simulation internals: the C++ golden comparison and unit tests of the
 //! `Gource::logic` rules.
 
-use glam::Vec2;
+use glam::{Vec2, Vec3};
 
 use super::*;
 use crate::events::{ChangeEvent, ChangeKind, EventLog, FileChange};
@@ -1337,4 +1337,922 @@ fn pull_request_merges_and_closes_have_their_own_beams() {
         assert!(colours.contains(&c), "{c:?} in {colours:?}");
     }
     assert_eq!(colours.len(), 4, "{colours:?}");
+}
+
+#[path = "areas_tests.rs"]
+mod areas;
+
+/// `scene_dump` (viewer#234's GPU budget page) walks the tree in the scene
+/// view's order: its files are the view's file discs, one for one, and each
+/// file's directory index points at a dumped directory.
+#[test]
+fn scene_dump_matches_the_scene_views_files() {
+    let log = scenario_log(SCENARIO);
+    let mut sim = new_sim();
+    for _ in 0..60 * 20 {
+        sim.update(&log, 1.0 / 60.0);
+    }
+    let mut view = SceneView::default();
+    sim.extract_view(&log, &mut view);
+    let dump = sim.scene_dump(&view);
+
+    let u32_at = |o: usize| u32::from_le_bytes(dump[o..o + 4].try_into().unwrap());
+    let f32_at = |o: usize| f32::from_le_bytes(dump[o..o + 4].try_into().unwrap());
+    assert_eq!(&dump[..4], b"GSCN");
+    assert_eq!(u32_at(4), 1);
+    let (ndirs, nfiles) = (u32_at(8) as usize, u32_at(12) as usize);
+    assert!(nfiles > 0);
+    assert_eq!(nfiles, view.files.len());
+    assert_eq!(dump.len(), 16 + ndirs * 28 + nfiles * 36 + 12);
+
+    let files = 16 + ndirs * 28;
+    for (i, file) in view.files.iter().enumerate() {
+        let o = files + i * 36;
+        assert!((u32_at(o) as usize) < ndirs);
+        assert_eq!(f32_at(o + 4), file.pos.x);
+        assert_eq!(f32_at(o + 8), file.pos.y);
+        assert_eq!(f32_at(o + 12), file.size.x);
+        assert_eq!(f32_at(o + 16), file.size.y);
+        assert_eq!(f32_at(o + 20), file.colour.x);
+        assert_eq!(f32_at(o + 24), file.colour.y);
+        assert_eq!(f32_at(o + 28), file.colour.z);
+        assert_eq!(f32_at(o + 32), file.alpha);
+    }
+    // Every dumped directory is one of the view's, in the view's order.
+    let mut next = 0;
+    for d in 0..ndirs {
+        let (x, y, radius) = (
+            f32_at(16 + d * 28),
+            f32_at(20 + d * 28),
+            f32_at(24 + d * 28),
+        );
+        let found = view.dirs[next..]
+            .iter()
+            .position(|v| v.in_frustum && v.pos.x == x && v.pos.y == y && v.radius == radius)
+            .expect("dumped directory not in the scene view");
+        next += found + 1;
+    }
+    let camera = files + nfiles * 36;
+    assert_eq!(f32_at(camera), view.camera.target.x);
+    assert_eq!(f32_at(camera + 4), view.camera.target.y);
+    assert_eq!(
+        f32_at(camera + 8),
+        (view.camera.target.z - view.camera.pos.z).abs()
+    );
+}
+
+/// File sleeping in shadow mode (viewer#234): over the golden scenario,
+/// with frame times of 1/144 and 1/60 s (`update` caps a step at 1/60) and
+/// a 10 s idle time, a recolour, a label-time
+/// change, a selection and a pull through the selection's deselect, every
+/// sleeping file and every reusable colour sum is predicted bit for bit,
+/// and the shadow leaves the run unchanged. Skip mode, through the same,
+/// leaves every file as the reference path does, and skips.
+#[test]
+fn sleep_shadow_predicts_every_sleeping_file_exactly() {
+    let log = scenario_log(SCENARIO);
+    let fixed: &[f32] = &[1.0 / 60.0];
+    let varied: &[f32] = &[1.0 / 60.0, 1.0 / 30.0, 1.0 / 144.0, 0.05, 1.0 / 60.0];
+    for (idle, dts) in [(None, fixed), (Some("10"), varied)] {
+        let mut plain = new_sim();
+        let mut shadow = new_sim();
+        let mut skip = new_sim();
+        for sim in [&mut plain, &mut shadow, &mut skip] {
+            if let Some(idle) = idle {
+                sim.set_option("file-idle-time", idle).unwrap();
+            }
+        }
+        shadow.enable_sleep_shadow();
+        skip.enable_file_sleep();
+        let (mut a, mut b) = (SceneView::default(), SceneView::default());
+        let mut stale = 0;
+        for frame in 0..2400 {
+            let dt = dts[frame % dts.len()];
+            for sim in [&mut plain, &mut shadow, &mut skip] {
+                match frame {
+                    900 => {
+                        let f = sim
+                            .tree
+                            .files
+                            .iter()
+                            .find(|(_, file)| !file.is_hidden())
+                            .map(|(id, _)| id);
+                        sim.select_file(f);
+                    }
+                    1000 => sim.select_file(None),
+                    1200 => sim.handle_input(key('s')),
+                    1500 => {
+                        sim.set_option("filename-time", "2").unwrap();
+                    }
+                    _ => {}
+                }
+                sim.update(&log, dt);
+            }
+            plain.extract_view(&log, &mut a);
+            shadow.extract_view(&log, &mut b);
+            assert_eq!(
+                crate::view_hash::hash_view(&a),
+                crate::view_hash::hash_view(&b),
+                "frame {frame}"
+            );
+            skip.extract_view(&log, &mut b);
+            assert_eq!(
+                crate::view_hash::hash_view(&a),
+                crate::view_hash::hash_view(&b),
+                "frame {frame}"
+            );
+            stale += assert_same_state(&plain, &skip, &format!("frame {frame}"));
+        }
+        // (with `force-file-sleep` the reference path is left behind too)
+        assert!(
+            stale > 0 || cfg!(feature = "force-file-sleep"),
+            "skip mode never left a file behind"
+        );
+        let skipped = skip.sleep_stats().unwrap();
+        assert!(skipped.asleep_calls > skipped.file_calls / 4, "{skipped:?}");
+        let stats = shadow.sleep_stats().unwrap();
+        assert!(stats.exact(), "{stats:?}");
+        assert!(stats.asleep_calls > stats.file_calls / 4, "{stats:?}");
+        assert!(
+            stats.dir_prefix_terms > 0 && stats.dir_cached > 0,
+            "{stats:?}"
+        );
+        assert!(stats.wakes_hook > 0, "{stats:?}");
+        if idle.is_some() {
+            assert!(stats.wakes_dt > 0 && stats.wakes_deadline > 0, "{stats:?}");
+        }
+    }
+}
+
+/// The shadow's check is not vacuous: changing a sleeping file's colour
+/// behind the wake hooks is caught as a missed wake.
+#[test]
+fn sleep_shadow_catches_a_change_without_a_wake() {
+    let log = scenario_log(SCENARIO);
+    let mut sim = new_sim();
+    sim.enable_sleep_shadow();
+    for _ in 0..900 {
+        sim.update(&log, 1.0 / 60.0);
+    }
+    assert!(sim.sleep_stats().unwrap().asleep_calls > 0);
+    let (f, _) = sim
+        .tree
+        .files
+        .iter()
+        .find(|(_, file)| !file.is_hidden())
+        .unwrap();
+    sim.tree.files[f].file_colour = Vec3::new(0.25, 0.5, 0.75);
+    sim.update(&log, 1.0 / 60.0);
+    let stats = sim.sleep_stats().unwrap();
+    assert_eq!(stats.missed_wakes, 1, "{stats:?}");
+    assert!(!stats.exact());
+
+    // Moving a sleeping file's clock (elapsed is not in the fingerprint)
+    // is caught as a model error.
+    for _ in 0..300 {
+        sim.update(&log, 1.0 / 60.0);
+    }
+    let before = sim.sleep_stats().unwrap();
+    let (f, _) = sim
+        .tree
+        .files
+        .iter()
+        .find(|(_, file)| !file.is_hidden())
+        .unwrap();
+    sim.tree.files[f].pawn.elapsed += 1.0;
+    sim.update(&log, 1.0 / 60.0);
+    let stats = sim.sleep_stats().unwrap().since(&before);
+    assert_eq!(stats.model_errors, 1, "{stats:?}");
+}
+
+/// The shadow through what changes a file from outside a frame or changes
+/// the step: time-scale up and down (steps up to 4/60 s), a seek with its
+/// settle ticks, idle times switched on and off mid-run, and a restart;
+/// and skip mode through the same, equal to the reference path.
+#[test]
+fn sleep_shadow_holds_through_seeks_time_scale_and_idle_changes() {
+    let log = scenario_log(SCENARIO);
+    let mut plain = new_sim();
+    let mut shadow = new_sim();
+    let mut skip = new_sim();
+    shadow.enable_sleep_shadow();
+    skip.enable_file_sleep();
+    let (mut a, mut b) = (SceneView::default(), SceneView::default());
+    let mut total = SleepStats::default();
+    for frame in 0..3000 {
+        for sim in [&mut plain, &mut shadow, &mut skip] {
+            match frame {
+                400 => {
+                    sim.set_option("time-scale", "4").unwrap();
+                }
+                700 => {
+                    sim.set_option("time-scale", "0.5").unwrap();
+                }
+                900 => {
+                    sim.set_option("time-scale", "1").unwrap();
+                }
+                1200 => {
+                    sim.seek(&log, 0.4);
+                    while sim.settle() {}
+                }
+                1500 => {
+                    sim.set_option("file-idle-time", "12").unwrap();
+                }
+                2100 => {
+                    sim.set_option("file-idle-time", "0").unwrap();
+                }
+                2400 => sim.restart(&log),
+                _ => {}
+            }
+            sim.update(&log, 1.0 / 60.0);
+        }
+        if frame == 2399 {
+            total = shadow.sleep_stats().unwrap();
+        }
+        plain.extract_view(&log, &mut a);
+        shadow.extract_view(&log, &mut b);
+        assert_eq!(
+            crate::view_hash::hash_view(&a),
+            crate::view_hash::hash_view(&b),
+            "frame {frame}"
+        );
+        skip.extract_view(&log, &mut b);
+        assert_eq!(
+            crate::view_hash::hash_view(&a),
+            crate::view_hash::hash_view(&b),
+            "frame {frame}"
+        );
+        assert_same_state(&plain, &skip, &format!("frame {frame}"));
+    }
+    let skipped = skip.sleep_stats().unwrap();
+    assert!(
+        skipped.wakes_dt > 0 && skipped.wakes_deadline > 0,
+        "{skipped:?}"
+    );
+    let stats = shadow.sleep_stats().unwrap();
+    assert!(stats.exact(), "{stats:?}");
+    assert!(total.wakes_dt > 0 && total.wakes_deadline > 0, "{total:?}");
+    // still counting after the restart
+    assert!(stats.asleep_calls > total.asleep_calls, "{stats:?}");
+}
+
+/// File sleeping's bookkeeping is consistent: in skip mode every
+/// directory's records are empty or parallel to its files, each file's slot
+/// is its index, each file names its directory, no sleeping file is hidden,
+/// and every cohort's member count is the number of files sleeping on it;
+/// in shadow mode no directory keeps records.
+fn assert_sleep_invariants(sim: &Simulation, ctx: &str) {
+    let tree = &sim.tree;
+    let Some(s) = tree.sleep.as_deref() else {
+        assert!(
+            tree.dirs.iter().all(|(_, n)| n.sleepers.is_empty()),
+            "{ctx}"
+        );
+        return;
+    };
+    let mut counts = std::collections::HashMap::new();
+    for (d, node) in tree.dirs.iter() {
+        if !s.skips() {
+            assert!(node.sleepers.is_empty(), "{ctx}: shadow mode, dir records");
+            continue;
+        }
+        assert!(
+            node.sleepers.is_empty() || node.sleepers.len() == node.files.len(),
+            "{ctx}: records not parallel"
+        );
+        for (i, &f) in node.files.iter().enumerate() {
+            assert_eq!(tree.files[f].dir, Some(d), "{ctx}: file's dir");
+            let Some(sl) = node.sleepers.get(i) else {
+                continue;
+            };
+            assert_eq!(s.slot(f), i, "{ctx}: slot");
+            if let Some(c) = sl.cohort_id() {
+                assert!(!tree.files[f].is_hidden(), "{ctx}: hidden sleeper");
+                *counts.entry(c).or_insert(0u32) += 1;
+            }
+        }
+    }
+    s.assert_members(s.skips().then_some(&counts), ctx);
+}
+
+fn eff_elapsed(sim: &Simulation, f: crate::file::FileId) -> f32 {
+    sim.tree
+        .sleeping_clock(f)
+        .unwrap_or(sim.tree.files[f].pawn.elapsed)
+}
+
+/// File sleeping in skip mode leaves the simulation as the reference path
+/// does. Read only: a sleeping file's `elapsed` is compared as its cohort
+/// clock, and its stale state is left in place, so a reader of the stale
+/// value is not hidden. Checks every file whole, what its colour, alpha and
+/// label read, every directory's colour and position, the removed-files
+/// queue and the users. Returns how many files were left behind (stale
+/// `elapsed`): the evidence that it skipped.
+fn assert_same_state(plain: &Simulation, skip: &Simulation, ctx: &str) -> usize {
+    assert_sleep_invariants(plain, ctx);
+    assert_sleep_invariants(skip, ctx);
+    assert_eq!(plain.tree.files.len(), skip.tree.files.len(), "{ctx}");
+    let mut stale = 0;
+    for (f, file) in plain.tree.files.iter() {
+        let other = skip
+            .tree
+            .files
+            .get(f)
+            .unwrap_or_else(|| panic!("{ctx}: missing file"));
+        let mut a = file.clone();
+        let mut b = other.clone();
+        a.pawn.elapsed = eff_elapsed(plain, f);
+        b.pawn.elapsed = eff_elapsed(skip, f);
+        if b.pawn.elapsed.to_bits() != other.pawn.elapsed.to_bits() {
+            stale += 1;
+        }
+        assert_eq!(
+            crate::sleep::fingerprint(&a),
+            crate::sleep::fingerprint(&b),
+            "{ctx}: {}",
+            a.fullpath
+        );
+        assert_eq!(
+            a.pawn.elapsed.to_bits(),
+            b.pawn.elapsed.to_bits(),
+            "{ctx}: elapsed of {}",
+            a.fullpath
+        );
+        assert_eq!(a, b, "{ctx}: {}", a.fullpath);
+        // what a reader of the stale file sees
+        assert_eq!(
+            file.colour().to_array().map(f32::to_bits),
+            other.colour().to_array().map(f32::to_bits),
+            "{ctx}"
+        );
+        assert_eq!(file.alpha().to_bits(), other.alpha().to_bits(), "{ctx}");
+        assert_eq!(
+            file.label_alpha().map(f32::to_bits),
+            other.label_alpha().map(f32::to_bits),
+            "{ctx}"
+        );
+    }
+    let da: Vec<_> = plain.tree.dirs.iter().collect();
+    let db: Vec<_> = skip.tree.dirs.iter().collect();
+    assert_eq!(da.len(), db.len(), "{ctx}");
+    for ((ia, a), (ib, b)) in da.iter().zip(&db) {
+        assert_eq!(ia, ib, "{ctx}");
+        assert_eq!(
+            a.col.to_array().map(f32::to_bits),
+            b.col.to_array().map(f32::to_bits),
+            "{ctx}: dir col {}",
+            a.abspath
+        );
+        assert_eq!(
+            a.pos.to_array().map(f32::to_bits),
+            b.pos.to_array().map(f32::to_bits),
+            "{ctx}: dir pos"
+        );
+    }
+    assert_eq!(plain.tree.removed_files, skip.tree.removed_files, "{ctx}");
+    let ua: Vec<_> = plain.users.iter().collect();
+    let ub: Vec<_> = skip.users.iter().collect();
+    assert_eq!(ua, ub, "{ctx}: users");
+    stale
+}
+
+/// The fuzz compares a plain run with skip and shadow; with
+/// `force-file-sleep` there is no plain run.
+#[cfg(not(feature = "force-file-sleep"))]
+mod sleep_fuzz {
+    use super::*;
+
+    /// xorshift64: the fuzz's own generator, stable across platforms.
+    struct FuzzRng(u64);
+    impl FuzzRng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+        fn chance(&mut self, one_in: u64) -> bool {
+            self.below(one_in) == 0
+        }
+        fn pick<'a, T>(&mut self, xs: &'a [T]) -> &'a T {
+            &xs[self.below(xs.len() as u64) as usize]
+        }
+    }
+
+    fn fuzz_log(rng: &mut FuzzRng) -> String {
+        let dirs = [
+            "src",
+            "src/core",
+            "src/ui",
+            "src/ui/widgets",
+            "docs",
+            "tests/unit",
+            "a/b/c/d",
+            "x",
+            "",
+        ];
+        let exts = ["c", "rs", "md", "txt", "png", ""];
+        let users = ["alice", "bob", "carol", "dave"];
+        let npaths = 20 + rng.below(120);
+        let mut paths: Vec<String> = (0..npaths)
+            .map(|i| {
+                let d = *rng.pick(&dirs);
+                let e = *rng.pick(&exts);
+                let name = if e.is_empty() {
+                    format!("f{i}")
+                } else {
+                    format!("f{i}.{e}")
+                };
+                if d.is_empty() {
+                    name
+                } else {
+                    format!("{d}/{name}")
+                }
+            })
+            .collect();
+        // file-then-directory conflicts (forced removal)
+        paths.push("src/core/conf".into());
+        paths.push("src/core/conf/inner.c".into());
+        paths.push("x".into());
+        let mut ts = 1_600_000_000i64;
+        let mut out = String::new();
+        let commits = 30 + rng.below(200);
+        let gaps: [i64; 6] = [0, 600, 3000, 9000, 40000, 200000];
+        for _ in 0..commits {
+            ts += *rng.pick(&gaps) + rng.below(500) as i64;
+            let user = *rng.pick(&users);
+            let big = rng.chance(8);
+            let n = 1 + rng.below(if big { 60 } else { 6 });
+            for _ in 0..n {
+                let p = rng.pick(&paths).clone();
+                let k = match rng.below(100) {
+                    0..=54 => "A",
+                    55..=84 => "M",
+                    _ => "D",
+                };
+                out.push_str(&format!("{ts}|{user}|{k}|{p}\n"));
+            }
+        }
+        out
+    }
+
+    /// The overlap pass on the numbered records (`TourEntry`) pushes and
+    /// counts exactly as on the nodes: same views and the same
+    /// `dir_inner_loops` every frame, with and without repo-areas, through
+    /// seeks and restarts.
+    #[test]
+    fn overlap_records_match_the_nodes() {
+        let seeds = std::env::var("FORCE_FUZZ_SEEDS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(12u64);
+        let mut loops = 0u64;
+        for seed in 1..=seeds {
+            let mut rng = FuzzRng(seed.wrapping_mul(0xD1B54A32D192ED03) | 1);
+            let log = if seed.is_multiple_of(4) {
+                scenario_log(SCENARIO)
+            } else {
+                scenario_log(&fuzz_log(&mut rng))
+            };
+            let mut fast = new_sim();
+            let mut slow = new_sim();
+            slow.tree.slow_forces = true;
+            let areas = *rng.pick(&["true", "false"]);
+            for sim in [&mut fast, &mut slow] {
+                sim.set_option("repo-areas", areas).unwrap();
+            }
+            let (mut a, mut b) = (SceneView::default(), SceneView::default());
+            for frame in 0..1500 {
+                if rng.chance(300) {
+                    let f = rng.below(1000) as f64 / 1000.0;
+                    fast.seek(&log, f);
+                    slow.seek(&log, f);
+                }
+                if rng.chance(700) {
+                    fast.restart(&log);
+                    slow.restart(&log);
+                }
+                fast.update(&log, 1.0 / 60.0);
+                slow.update(&log, 1.0 / 60.0);
+                fast.extract_view(&log, &mut a);
+                slow.extract_view(&log, &mut b);
+                let ctx = format!("seed {seed} frame {frame} repo-areas {areas}");
+                assert_eq!(
+                    crate::view_hash::hash_view(&a),
+                    crate::view_hash::hash_view(&b),
+                    "{ctx}"
+                );
+                assert_eq!(fast.counters(), slow.counters(), "{ctx}");
+                loops += u64::from(fast.counters().dir_inner_loops);
+            }
+        }
+        assert!(loops > 0, "no overlap pair was tested");
+    }
+
+    fn fuzz_one(seed: u64, frames: usize) -> (usize, SleepStats) {
+        let mut rng = FuzzRng(seed.wrapping_mul(0x9E3779B97F4A7C15) | 1);
+        let log = if seed.is_multiple_of(5) {
+            scenario_log(SCENARIO)
+        } else {
+            scenario_log(&fuzz_log(&mut rng))
+        };
+        let mut plain = new_sim();
+        let mut skip = new_sim();
+        let mut shadow = new_sim();
+        let idle0 = *rng.pick(&["0", "0", "3", "10"]);
+        for sim in [&mut plain, &mut skip, &mut shadow] {
+            sim.set_option("file-idle-time", idle0).unwrap();
+        }
+        let late_enable = rng.chance(4);
+        if !late_enable {
+            skip.enable_file_sleep();
+            shadow.enable_sleep_shadow();
+        }
+        let dts: [f32; 8] = [
+            1.0 / 60.0,
+            1.0 / 60.0,
+            1.0 / 144.0,
+            1.0 / 30.0,
+            1.0 / 240.0,
+            0.0,
+            1e-4,
+            0.011,
+        ];
+        let mut base_dt = 1.0f32 / 60.0;
+        let mut jitter = false;
+        let (mut a, mut b, mut c) = (
+            SceneView::default(),
+            SceneView::default(),
+            SceneView::default(),
+        );
+        let mut stale = 0;
+        let mut trace: Vec<String> = Vec::new();
+        for frame in 0..frames {
+            if late_enable && frame == 200 {
+                skip.enable_file_sleep();
+                shadow.enable_sleep_shadow();
+            }
+            // one op in ~40 frames
+            let op = if rng.chance(40) { rng.below(27) } else { 99 };
+            let r1 = rng.next();
+            let r2 = rng.next();
+            if op != 99 {
+                trace.push(format!("{frame}:{op}:{}", r1 % 1000));
+            }
+            let mut restart = false;
+            for sim in [&mut plain, &mut skip, &mut shadow] {
+                let mut opt = |sim: &mut Simulation, k: &str, v: &str| {
+                    if let Ok(OptionEffect::Restart) = sim.set_option(k, v) {
+                        restart = true;
+                    }
+                };
+                match op {
+                    0 => opt(
+                        sim,
+                        "time-scale",
+                        ["0.25", "0.5", "1", "2", "4"][(r1 % 5) as usize],
+                    ),
+                    1 => opt(
+                        sim,
+                        "file-idle-time",
+                        ["0", "1", "2", "5", "10", "12", "60"][(r1 % 7) as usize],
+                    ),
+                    2 => opt(
+                        sim,
+                        "filename-time",
+                        ["1", "2", "5", "0.5"][(r1 % 4) as usize],
+                    ),
+                    3 => {
+                        let ids: Vec<_> = sim
+                            .tree
+                            .files
+                            .iter()
+                            .filter(|(_, f)| !f.is_hidden())
+                            .map(|(id, _)| id)
+                            .collect();
+                        let f = if ids.is_empty() {
+                            None
+                        } else {
+                            Some(ids[(r1 % ids.len() as u64) as usize])
+                        };
+                        sim.select_file(f);
+                    }
+                    4 => sim.select_file(None),
+                    5 => {
+                        let ids: Vec<_> = sim.users.iter().map(|(id, _)| id).collect();
+                        let u = if ids.is_empty() {
+                            None
+                        } else {
+                            Some(ids[(r1 % ids.len() as u64) as usize])
+                        };
+                        sim.select_user(u);
+                    }
+                    6 => sim.handle_input(key([
+                        's', 'c', 'v', 'n', 'm', 't', 'f', 'u', 'd', 'k', 'r', 'g', 'w',
+                    ][(r1 % 13) as usize])),
+                    7 => {
+                        sim.seek(&log, (r1 % 1000) as f64 / 1000.0);
+                        let ticks = r2 % 4;
+                        match ticks {
+                            0 => while sim.settle() {},
+                            1 => {}
+                            _ => {
+                                for _ in 0..(r2 % 30) {
+                                    sim.settle();
+                                }
+                            }
+                        }
+                    }
+                    8 => sim.restart(&log),
+                    9 => sim.set_paused(r1.is_multiple_of(2)),
+                    10 => opt(sim, "hash-seed", ["1", "31", "77"][(r1 % 3) as usize]),
+                    11 => opt(sim, "elasticity", ["0", "0.5", "1"][(r1 % 3) as usize]),
+                    12 => opt(
+                        sim,
+                        "max-files",
+                        ["0", "5", "30", "1000"][(r1 % 4) as usize],
+                    ),
+                    13 => opt(
+                        sim,
+                        "hide",
+                        ["", "filenames", "files", "dirnames", "users"][(r1 % 5) as usize],
+                    ),
+                    14 => opt(sim, "file-extensions", ["true", "false"][(r1 % 2) as usize]),
+                    15 => opt(
+                        sim,
+                        "seconds-per-day",
+                        ["0.5", "2", "10"][(r1 % 3) as usize],
+                    ),
+                    16 => opt(
+                        sim,
+                        "auto-skip-seconds",
+                        ["0.5", "3", "-1"][(r1 % 3) as usize],
+                    ),
+                    17 => {
+                        let (x, y) = ((r1 % 1280) as f32, (r2 % 720) as f32);
+                        sim.handle_input(InputEvent::PointerMove { x, y, buttons: 0 });
+                        if r1.is_multiple_of(3) {
+                            sim.handle_input(InputEvent::PointerDown {
+                                x,
+                                y,
+                                button: PointerButton::Left,
+                            });
+                            sim.handle_input(InputEvent::PointerUp {
+                                x,
+                                y,
+                                button: PointerButton::Left,
+                            });
+                        }
+                    }
+                    18 => opt(
+                        sim,
+                        "file-idle-time-at-end",
+                        ["0", "2", "8"][(r1 % 3) as usize],
+                    ),
+                    19 => opt(
+                        sim,
+                        "max-file-lag",
+                        ["0.1", "1", "5", "-1"][(r1 % 4) as usize],
+                    ),
+                    20 => opt(
+                        sim,
+                        "file-filter",
+                        ["", "\\.png$", "docs/"][(r1 % 3) as usize],
+                    ),
+                    21 => sim.handle_input(InputEvent::Wheel {
+                        delta: if r1.is_multiple_of(2) { 1.0 } else { -1.0 },
+                    }),
+                    22 => opt(sim, "loop", ["true", "false"][(r1 % 2) as usize]),
+                    23 => opt(sim, "stop-position", ["0.3", "0.9"][(r1 % 2) as usize]),
+                    24 => opt(sim, "start-position", ["0.2", "0.6"][(r1 % 2) as usize]),
+                    _ => {}
+                }
+            }
+            match op {
+                // enable again: both start over from here
+                25 => {
+                    skip.enable_file_sleep();
+                    shadow.enable_sleep_shadow();
+                }
+                // switch modes mid-run, then swap names back
+                26 => {
+                    skip.enable_sleep_shadow();
+                    shadow.enable_file_sleep();
+                    std::mem::swap(&mut skip, &mut shadow);
+                }
+                _ => {}
+            }
+            if restart {
+                for sim in [&mut plain, &mut skip, &mut shadow] {
+                    sim.restart(&log);
+                }
+            }
+            if rng.chance(300) {
+                base_dt = *rng.pick(&dts);
+            }
+            if rng.chance(500) {
+                jitter = !jitter;
+            }
+            let dt = if jitter { *rng.pick(&dts) } else { base_dt };
+            for sim in [&mut plain, &mut skip, &mut shadow] {
+                sim.update(&log, dt);
+            }
+            let ctx = format!("seed {seed} frame {frame} dt {dt} trace {trace:?}");
+            // readers of the stale state first, untouched
+            plain.extract_view(&log, &mut a);
+            skip.extract_view(&log, &mut b);
+            shadow.extract_view(&log, &mut c);
+            assert_eq!(
+                crate::view_hash::hash_view(&a),
+                crate::view_hash::hash_view(&b),
+                "{ctx}"
+            );
+            assert_eq!(
+                crate::view_hash::hash_view(&a),
+                crate::view_hash::hash_view(&c),
+                "{ctx}"
+            );
+            stale += assert_same_state(&plain, &skip, &ctx);
+            let (mut ra, mut rb) = (Vec::new(), Vec::new());
+            if frame % 16 == 0 {
+                snapshot(&plain, frame, &mut ra);
+                snapshot(&skip, frame, &mut rb);
+                assert_eq!(ra, rb, "{ctx}");
+            }
+        }
+        let st = shadow.sleep_stats().unwrap();
+        assert!(st.exact(), "seed {seed}: {st:?} trace {trace:?}");
+        let sk = skip.sleep_stats().unwrap();
+        assert_eq!(sk.asleep_calls, st.asleep_calls, "seed {seed}");
+        assert_eq!(sk.sleeps, st.sleeps, "seed {seed}");
+        assert_eq!(
+            (sk.wakes_hook, sk.wakes_dt, sk.wakes_deadline),
+            (st.wakes_hook, st.wakes_dt, st.wakes_deadline),
+            "seed {seed}"
+        );
+        (stale, sk)
+    }
+
+    /// A seeded differential fuzz of file sleeping (viewer#234): random logs
+    /// (with file-then-directory conflicts) and the golden scenario, under
+    /// random time steps (0 included), time-scale, idle and label times,
+    /// selections, pointer and keys, seeks with partial settles, restarts,
+    /// pauses, filters, loops and late enables. Plain, skip and shadow must
+    /// agree every frame. `SLEEP_FUZZ_SEEDS`, `SLEEP_FUZZ_START` and
+    /// `SLEEP_FUZZ_FRAMES` run more (the review ran 3640 seeds).
+    #[test]
+    fn sleep_fuzz_plain_skip_and_shadow_agree() {
+        let env = |name: &str| std::env::var(name).ok().and_then(|s| s.parse::<u64>().ok());
+        let seeds = env("SLEEP_FUZZ_SEEDS").unwrap_or(16);
+        let start = env("SLEEP_FUZZ_START").unwrap_or(1);
+        let frames = env("SLEEP_FUZZ_FRAMES").unwrap_or(1500) as usize;
+        let (mut stale, mut tot) = (0usize, SleepStats::default());
+        for seed in start..start + seeds {
+            let (s, st) = fuzz_one(seed, frames);
+            stale += s;
+            tot.file_calls += st.file_calls;
+            tot.asleep_calls += st.asleep_calls;
+            tot.sleeps += st.sleeps;
+            tot.wakes_hook += st.wakes_hook;
+            tot.wakes_dt += st.wakes_dt;
+            tot.wakes_deadline += st.wakes_deadline;
+            tot.max_cohorts = tot.max_cohorts.max(st.max_cohorts);
+        }
+        assert!(stale > 0 && tot.asleep_calls > 0, "{tot:?}");
+    }
+}
+
+/// Enabling file sleeping again mid-run, or switching it to shadow mode,
+/// first wakes every sleeping file, so none keeps a stale `elapsed`.
+#[test]
+fn enabling_file_sleep_again_keeps_the_run() {
+    let log = scenario_log(SCENARIO);
+    for to_shadow in [false, true] {
+        let mut plain = new_sim();
+        let mut skip = new_sim();
+        for sim in [&mut plain, &mut skip] {
+            sim.set_option("file-idle-time", "20").unwrap();
+        }
+        skip.enable_file_sleep();
+        let (mut a, mut b) = (SceneView::default(), SceneView::default());
+        for frame in 0..2400 {
+            if frame == 600 {
+                if to_shadow {
+                    skip.enable_sleep_shadow();
+                } else {
+                    skip.enable_file_sleep();
+                }
+            }
+            plain.update(&log, 1.0 / 60.0);
+            skip.update(&log, 1.0 / 60.0);
+            plain.extract_view(&log, &mut a);
+            skip.extract_view(&log, &mut b);
+            assert_eq!(
+                crate::view_hash::hash_view(&a),
+                crate::view_hash::hash_view(&b),
+                "to shadow {to_shadow}, frame {frame}"
+            );
+        }
+        if to_shadow {
+            assert!(skip.sleep_stats().unwrap().exact());
+        }
+    }
+}
+
+/// Turning file sleeping off mid-run writes every clock back: the files
+/// equal the plain run outright, nothing is stale afterwards, it stays off
+/// across a restart, and turning it on again keeps the run.
+#[cfg(not(feature = "force-file-sleep"))]
+#[test]
+fn disabling_file_sleep_mid_run_keeps_the_run() {
+    let log = scenario_log(SCENARIO);
+    let mut most_woke = 0;
+    // (idle, frames after the first skipped call to disable at, frames after that to enable again)
+    for (idle, after, on_again) in [
+        ("0", 1usize, None),
+        ("0", 300, None),
+        ("20", 200, Some(300usize)),
+        ("8", 37, Some(1)),
+        ("10", 500, None),
+    ] {
+        let mut plain = new_sim();
+        let mut skip = new_sim();
+        for sim in [&mut plain, &mut skip] {
+            sim.set_option("file-idle-time", idle).unwrap();
+        }
+        skip.enable_file_sleep();
+        assert!(skip.file_sleep_skips());
+        let (mut a, mut b) = (SceneView::default(), SceneView::default());
+        let mut stale_before = 0;
+        let mut first_skip: Option<usize> = None;
+        let mut off_at: Option<usize> = None;
+        let mut woke = 0usize;
+        for frame in 0..3000 {
+            if first_skip.is_none() && skip.sleep_stats().is_some_and(|s| s.asleep_calls > 0) {
+                first_skip = Some(frame);
+            }
+            if off_at.is_none() && first_skip.is_some_and(|f| frame == f + after) {
+                // how many files are asleep right now
+                woke = plain
+                    .tree
+                    .files
+                    .iter()
+                    .filter(|(f, file)| {
+                        skip.tree.files[*f].pawn.elapsed.to_bits() != file.pawn.elapsed.to_bits()
+                    })
+                    .count();
+                skip.disable_file_sleep();
+                off_at = Some(frame);
+                assert!(!skip.file_sleep_skips());
+                assert!(skip.sleep_stats().is_none());
+                // every clock is written back: the files are equal outright
+                for (f, file) in plain.tree.files.iter() {
+                    assert_eq!(file, &skip.tree.files[f], "idle {idle}: {}", file.fullpath);
+                }
+                assert!(skip.tree.dirs.iter().all(|(_, n)| n.sleepers.is_empty()));
+            }
+            let again = off_at.zip(on_again).map(|(o, n)| o + n);
+            if again == Some(frame) {
+                skip.enable_file_sleep();
+            }
+            let dt = if frame % 7 == 3 {
+                1.0 / 144.0
+            } else {
+                1.0 / 60.0
+            };
+            plain.update(&log, dt);
+            skip.update(&log, dt);
+            plain.extract_view(&log, &mut a);
+            skip.extract_view(&log, &mut b);
+            assert_eq!(
+                crate::view_hash::hash_view(&a),
+                crate::view_hash::hash_view(&b),
+                "idle {idle} frame {frame}"
+            );
+            let stale = assert_same_state(&plain, &skip, &format!("idle {idle} frame {frame}"));
+            match off_at {
+                None => stale_before += stale,
+                Some(_) if again.is_none_or(|n| frame < n) => {
+                    assert_eq!(stale, 0, "idle {idle} frame {frame}: stale after disable")
+                }
+                _ => {}
+            }
+            // restart keeps it off
+            if off_at.is_some_and(|o| frame == o + 5) && on_again.is_none() {
+                plain.restart(&log);
+                skip.restart(&log);
+                assert!(!skip.file_sleep_skips());
+            }
+        }
+        most_woke = most_woke.max(woke);
+        assert!(off_at.is_some(), "idle {idle}: never disabled");
+        assert!(
+            stale_before > 0,
+            "idle {idle}: nothing slept before the disable"
+        );
+    }
+    assert!(most_woke > 0, "no file was asleep at any disable");
 }

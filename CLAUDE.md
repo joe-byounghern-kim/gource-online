@@ -260,7 +260,10 @@ Crates (all `publish = false`, GPL-3.0-or-later, edition 2024):
 dependencies, Node 18.18+): `npx gource-online` in a checkout runs Gource's git command (pinned
 to `PRETTY_AI` by a test), keeps the output in memory and serves it with the bundled player
 (`apps/cli/dist`, gitignored, from `scripts/build-cli.sh`) on 127.0.0.1 at a per-run token path, then
-opens the browser at the player's own link to it. One version covers every public artifact
+opens the browser at the player's own link to it. `gource-online pack <repo>... --output <file>` instead writes an
+upload file for a hosting service (`docs/features/upload-file.md`): names, times, actions, labelled paths and AI marks,
+no emails, subjects or hashes; the AI classifier is mirrored from `gource-sources` in `apps/cli/src/ai.js`, and a test
+pins its table to the Rust one. One version covers every public artifact
 (`scripts/check-versions.mjs`); `.github/workflows/release.yml` publishes them on `v*` tags.
 
 The hosted service's clone service is a separate, private program that implements

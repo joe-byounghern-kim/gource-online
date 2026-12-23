@@ -8,7 +8,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { embed, expectState, fragment, gotEvents, gotTypes, handOver, openPlayer, startOrigins, type Origins } from './servers';
+import { embed, expectState, fragment, gotEvents, gotEnds, gotTypes, handOver, openPlayer, startOrigins, type Origins } from './servers';
 
 const WASM = fileURLToPath(new URL('../../../packages/viewer/src/wasm/gource_web_bg.wasm', import.meta.url));
 
@@ -36,6 +36,66 @@ test('the engine plays a log handed over by postMessage, and one by URL, with no
   expect(errors).toEqual([]);
 });
 
+test('embedded playback can restart without another URL read or handoff', async ({ page }) => {
+  test.setTimeout(60_000);
+  const url = `${o.logs}/replay.log`;
+  let reads = 0;
+  page.on('request', request => { if (request.url() === url) reads++; });
+  for (const byUrl of [true, false]) {
+    await page.goto(`${o.sender}/page.html`);
+    const hash = byUrl ? fragment({ src: url, 'o.seconds-per-day': '2' }) : '';
+    await embed(page, `${o.player}/?fixed-dt=0.0166667${hash}`);
+    if (!byUrl) {
+      await expect.poll(() => gotTypes(page)).toEqual(['ready']);
+      await handOver(page, o.player, { options: { 'seconds-per-day': '2' } });
+      await expect.poll(() => gotTypes(page)).toEqual(['ready', 'ack']);
+    }
+    await expect(page.frameLocator('iframe.player').locator('.seek')).toBeEnabled({ timeout: 20_000 });
+    const frame = page.frames().find(f => f.url().startsWith(o.player))!;
+    const again = frame.getByRole('button', { name: 'Play again' });
+    await frame.evaluate(() => window.__gource!.step(60));
+    await expect(again).toBeVisible();
+    await expect(frame.locator('.play-btn')).toHaveAccessibleName('Play');
+    expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
+    // The page hears that the replay ended; the session event says how it went only once it is over.
+    await expect.poll(() => gotEnds(page)).toBe(1);
+    expect((await gotEvents(page)).some(e => e.event === 'playback_ended')).toBe(false);
+    await frame.locator('.gource-canvas').press('Space');
+    await expect(again).toBeHidden();
+    await frame.evaluate(() => window.__gource!.step(60));
+    await expect(again).toBeVisible();
+    await expect.poll(() => gotEnds(page)).toBe(2);
+    expect(await frame.evaluate(() => window.__gource!.status().completed_passes)).toBe(2);
+    expect(reads).toBe(1);
+    if (!byUrl) {
+      await expect(frame.getByRole('button', { name: 'Copy link to this view' })).toBeHidden();
+      expect(await gotTypes(page)).toEqual(['ready', 'ack']);
+      expect(await gotEnds(page)).toBe(2);
+    }
+  }
+});
+
+test('a page that embeds the player can ask for play and seek alone, under the picture', async ({ page }) => {
+  for (const simple of [true, false]) {
+    await page.goto(`${o.sender}/page.html`);
+    await embed(page, `${o.player}/`);
+    await expect.poll(() => gotTypes(page)).toEqual(['ready']);
+    await handOver(page, o.player, { options: { 'seconds-per-day': '2', ...(simple ? { controls: 'simple' } : {}) } });
+    const frame = page.frames().find(f => f.url().startsWith(o.player))!;
+    await expect(frame.locator('.seek')).toBeEnabled({ timeout: 20_000 });
+    await expect(frame.locator('.play-btn')).toBeVisible();
+    for (const extra of ['.viewer-top', '.status-line', '.speed']) await expect(frame.locator(extra)).toBeVisible({ visible: !simple });
+    const canvas = (await frame.locator('.gource-canvas').boundingBox())!, bar = (await frame.locator('.playback').boundingBox())!;
+    if (simple) expect(canvas.y + canvas.height).toBeLessThanOrEqual(bar.y + 1);
+    else expect(canvas.y + canvas.height).toBeGreaterThan(bar.y + 1);
+    await frame.evaluate(() => window.__gource!.step(60));
+    await expect(frame.locator('.play-btn')).toHaveAccessibleName('Play');
+    await expect(frame.getByRole('button', { name: 'Play again' })).toBeVisible({ visible: !simple });
+    // Its own word, never an engine option.
+    expect(await gotEnds(page)).toBe(1);
+  }
+});
+
 test('avatar data handed over beside the log reaches the engine by author name', async ({ page }) => {
   for (const withData of [true, false]) {
     await page.goto(`${o.sender}/page.html`);
@@ -61,6 +121,23 @@ test('avatar data a link names reaches the engine by author name, under the play
   await expectState(page, 'playing');
   await expect.poll(() => page.evaluate(() => window.__gource?.status().avatar_users ?? -1), { timeout: 20_000 }).toBe(1);
   expect(errors).toEqual([]);
+});
+
+test.describe('the date', () => {
+  // The engine writes dates in the browser's time zone.
+  test.use({ timezoneId: 'UTC' });
+
+  test('the month-only date a link asks for is what the engine shows', async ({ page }) => {
+    for (const [format, shown] of [['%B %Y', 'January 2024'], ['%A, %d %B, %Y', 'Monday, 01 January, 2024']] as const) {
+      await openFixed(page, fragment({ src: `${o.logs}/pass.log`, 'o.date-format': format }));
+      await page.evaluate(() => window.__gource!.step(5));
+      expect(await page.evaluate(() => window.__gource!.status().date)).toBe(shown);
+    }
+    // Anything else is ignored: the date reads as without the option.
+    await openFixed(page, fragment({ src: `${o.logs}/pass.log`, 'o.date-format': 'anything' }));
+    await page.evaluate(() => window.__gource!.step(5));
+    expect(await page.evaluate(() => window.__gource!.status().date)).toMatch(/^Monday, 01 January, 2024 \d\d:\d\d:\d\d$/);
+  });
 });
 
 /** Waits for the whole log, in fixed-step mode (`?fixed-dt`, a test hook). */

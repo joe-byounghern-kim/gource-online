@@ -462,6 +462,7 @@ fn sliced_recording_preparation_matches_seek_layout_and_first_tick() {
         &[("max-files", "2")],
         &[("file-idle-time", "2")],
         &[("user-filter", "ann")],
+        &[("repo-areas", "true")],
     ] {
         for position in ["0.15", "0.4", "0.55", "0.8"] {
             let mut reference = sim_for(&log, opts);

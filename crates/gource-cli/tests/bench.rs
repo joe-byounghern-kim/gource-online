@@ -30,10 +30,21 @@ fn json_output_parses_and_has_the_documented_shape() {
     assert_eq!(
         doc.keys(""),
         [
-            "log", "run", "phases", "final", "entities", "view", "output", "peak"
+            "log",
+            "run",
+            "phases",
+            "tail",
+            "final",
+            "entities",
+            "view",
+            "output",
+            "peak",
+            "file_sleep"
         ]
     );
     assert_eq!(doc.keys("phases"), PHASES);
+    assert_eq!(doc.keys("tail"), ["frames"]);
+    assert_eq!(doc.num("tail.frames"), 0.0);
     for phase in PHASES {
         assert_eq!(doc.keys(&format!("phases.{phase}")), STATS, "{phase}");
     }
@@ -259,6 +270,44 @@ fn the_final_hash_does_not_depend_on_timing() {
     assert_eq!(first.num("final.time"), second.num("final.time"));
 }
 
+/// File sleeping (#234), on by default, and `--sleep-shadow` leave the run
+/// as `--no-sleep` plays it, and say what they counted.
+#[test]
+fn file_sleeping_does_not_change_the_run() {
+    let args = ["--frames", "900", "--tail", "100"];
+    let plain = bench_json(&[&args[..], &["--no-sleep"]].concat());
+    assert!(plain.keys("").iter().all(|k| *k != "file_sleep"));
+    let skip = bench_json(&args);
+    assert_eq!(
+        bench_json(&[&args[..], &["--sleep"]].concat()).str("final.hash"),
+        skip.str("final.hash")
+    );
+    let shadow = bench_json(&[&args[..], &["--sleep-shadow"]].concat());
+    assert_eq!(skip.str("final.hash"), plain.str("final.hash"));
+    assert_eq!(shadow.str("final.hash"), plain.str("final.hash"));
+    assert_eq!(
+        skip.keys("file_sleep"),
+        [
+            "file_calls",
+            "skipped_calls",
+            "sleeps",
+            "wakes_hook",
+            "wakes_dt",
+            "wakes_deadline",
+            "max_cohorts",
+            "tail"
+        ]
+    );
+    assert!(skip.num("file_sleep.skipped_calls") > 0.0);
+    // the same files sleep, by the same rule
+    assert_eq!(
+        skip.num("file_sleep.skipped_calls"),
+        shadow.num("sleep_shadow.asleep_calls")
+    );
+    assert_eq!(shadow.num("sleep_shadow.model_errors"), 0.0);
+    assert_eq!(shadow.num("sleep_shadow.missed_wakes"), 0.0);
+}
+
 #[test]
 fn standard_input_is_accepted() {
     let log = fixture(LOG);
@@ -276,6 +325,39 @@ fn standard_input_is_accepted() {
 }
 
 #[test]
+fn tail_summarises_the_last_frames() {
+    let doc = bench_json(&["--frames", "40", "--tail", "10"]);
+    assert_eq!(doc.num("tail.frames"), 10.0);
+    let mut keys = vec!["frames"];
+    keys.extend(PHASES);
+    assert_eq!(doc.keys("tail"), keys);
+    for phase in PHASES {
+        assert_eq!(doc.keys(&format!("tail.{phase}")), STATS, "{phase}");
+        let tail = |name: &str| doc.num(&format!("tail.{phase}.{name}"));
+        let all = |name: &str| doc.num(&format!("phases.{phase}.{name}"));
+        assert!(tail("total_ms") <= all("total_ms") + 1e-3, "{phase}");
+        assert!(tail("max_ms") <= all("max_ms"), "{phase}");
+        assert!(
+            tail("p50_ms") <= tail("p95_ms") && tail("p95_ms") <= tail("max_ms"),
+            "{phase}"
+        );
+    }
+
+    // A tail of every frame is the whole run.
+    let doc = bench_json(&["--frames", "20", "--tail", "20"]);
+    for phase in PHASES {
+        for stat in STATS {
+            let path = format!("{phase}.{stat}");
+            assert_eq!(
+                doc.num(&format!("tail.{path}")),
+                doc.num(&format!("phases.{path}")),
+                "{path}"
+            );
+        }
+    }
+}
+
+#[test]
 fn bad_arguments_exit_with_status_2() {
     let log = fixture(LOG);
     let log = log.to_str().unwrap();
@@ -284,6 +366,14 @@ fn bad_arguments_exit_with_status_2() {
         (&["bench", log, "extra"], "unexpected argument 'extra'"),
         (&["bench", log, "--bogus"], "unknown option '--bogus'"),
         (&["bench", log, "--every", "5"], "unknown option '--every'"),
+        (
+            &["bench", log, "--sleep", "--sleep-shadow"],
+            "--sleep, --no-sleep and --sleep-shadow cannot be combined",
+        ),
+        (
+            &["bench", log, "--no-sleep", "--sleep"],
+            "--sleep, --no-sleep and --sleep-shadow cannot be combined",
+        ),
         (
             &["bench", log, "--frames", "0"],
             "invalid value '0' for --frames",
@@ -295,6 +385,10 @@ fn bad_arguments_exit_with_status_2() {
         (
             &["bench", log, "--frames", "many"],
             "invalid value 'many' for --frames",
+        ),
+        (
+            &["bench", log, "--frames", "10", "--tail", "11"],
+            "invalid value '11' for --tail",
         ),
         (&["bench", log, "--dt", "0"], "invalid value '0' for --dt"),
         (

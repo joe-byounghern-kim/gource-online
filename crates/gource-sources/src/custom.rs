@@ -163,6 +163,14 @@ impl CustomLogParser {
         }
     }
 
+    /// End the commit in progress here: the next line starts a new commit
+    /// even with the same timestamp and user. A live log closes every item
+    /// this way (viewer#252); unlike an empty line, nothing is counted as
+    /// skipped. An unterminated last line is read first, as in `finish`.
+    pub fn end_commit(&mut self, sink: &mut dyn CommitSink) {
+        self.finish(sink);
+    }
+
     /// Flush the last (possibly unterminated) line and pending commit.
     pub fn finish(&mut self, sink: &mut dyn CommitSink) {
         if self.carry_active {

@@ -2,33 +2,31 @@
 
 /* The player's page theme: colours, type, buttons and inputs. */
 
-/* Dark theme built around Gource's default background (0.1 grey). Accents
-   are Gource's action colours: create green, modify orange, delete red. */
-
+/* Match the site while keeping the engine's file and action colours independent. */
 :root {
-  --bg: #1a1a1a;
-  --bg-deep: #141414;
-  --surface: #212225;
-  --surface-2: #2a2c31;
-  --surface-3: #33363c;
-  --glass: rgba(24, 25, 28, 0.78);
-  --border: rgba(255, 255, 255, 0.08);
+  --bg: #0b0c0e;
+  --bg-deep: #0b0c0e;
+  --surface: #131519;
+  --surface-2: #1d2026;
+  --surface-3: #23272e;
+  --glass: rgba(22, 24, 29, 0.9);
+  --border: rgba(255, 255, 255, 0.1);
   --border-strong: rgba(255, 255, 255, 0.16);
-  --text: #e9eef7;
+  --text: #e9ecf1;
   --text-2: #b9c1cf;
-  --muted: #8a93a3;
-  --accent: #5aa9ff;
-  --accent-strong: #2f8bf0;
-  /* White text on it meets WCAG AA (4.9:1). */
-  --button-primary: #1d6fd6;
-  --button-primary-hover: #1a66c7;
+  --muted: #a3abb8;
+  --accent: #2ee6e0;
+  --accent-strong: #13817f;
+  --button-primary: var(--accent);
+  --button-primary-hover: #65eee9;
+  --on-primary: #04191a;
   --green: #62d26f;
   --orange: #f2a33a;
   --red: #ef5b5b;
-  --radius: 12px;
+  --radius: 10px;
   --radius-sm: 8px;
   --shadow: 0 18px 50px rgba(0, 0, 0, 0.45), 0 2px 8px rgba(0, 0, 0, 0.3);
-  --font: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --font: 'Geist Variable', Geist, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
   --mono: ui-monospace, 'SF Mono', 'Cascadia Code', 'JetBrains Mono', Menlo, Consolas, monospace;
   --gutter: max(16px, env(safe-area-inset-left));
   color-scheme: dark;
@@ -69,6 +67,7 @@ a {
   text-decoration: none;
 }
 a:hover {
+  color: #fff04a;
   text-decoration: underline;
 }
 
@@ -120,7 +119,7 @@ a:hover {
 .btn-primary {
   background: var(--button-primary);
   border-color: transparent;
-  color: #fff;
+  color: var(--on-primary);
 }
 .btn-primary:hover {
   background: var(--button-primary-hover);
@@ -179,7 +178,7 @@ textarea:focus,
 select:focus {
   outline: none;
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgba(90, 169, 255, 0.18);
+  box-shadow: 0 0 0 3px rgba(46, 230, 224, 0.18);
 }
 input[aria-invalid] {
   border-color: var(--red);
@@ -190,7 +189,7 @@ textarea {
   font-size: 13px;
 }
 ::placeholder {
-  color: #5d6573;
+  color: var(--muted);
 }
 
 /* ---------- screens ---------- */

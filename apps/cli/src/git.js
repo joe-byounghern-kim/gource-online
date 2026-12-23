@@ -61,7 +61,7 @@ function gitTool(cwd) {
   try {
     if (!statSync(cwd).isDirectory()) throw new Error();
   } catch {
-    throw new GitError('not_a_repo', `${shown(cwd)} is not an accessible directory.`);
+    throw new GitError('not_a_repo', `${shown(cwd)} is not an accessible directory.\nGo to your project folder first, or pass its path.`);
   }
   const tool = resolveTool('git', cwd);
   if (!tool) throw gitMissing();
@@ -89,7 +89,7 @@ export function findRepository(cwd) {
     if (stderr === '' || /not a git repository/i.test(stderr)) {
       throw new GitError(
         'not_a_repo',
-        `${shown(cwd)} is not inside a git repository.\nPass the repository path from a trusted neutral folder.`,
+        `${shown(cwd)} is not inside a git repository.\nGo to your project folder first, or pass its path.`,
       );
     }
     // Anything else (such as git refusing a folder another user owns): git's own words.
@@ -103,7 +103,7 @@ export function findRepository(cwd) {
 }
 
 function gitMissing() {
-  return new GitError('git_missing', 'git was not found on this computer.\nInstall git (https://git-scm.com), then run this again.');
+  return new GitError('git_missing', 'git was not found on this computer.\nInstall it, then run this again:\nhttps://git-scm.com');
 }
 
 /** @param {NodeJS.Signals | null} [signal] */
@@ -113,7 +113,7 @@ function stopped(signal = null) {
   return err;
 }
 
-function noCommits() {
+export function noCommits() {
   return new GitError('no_commits', 'This repository has no commits yet.\nMake a first commit, then run this again.');
 }
 
@@ -134,21 +134,47 @@ function noCommits() {
  * @param {ReturnType<typeof gitTool>} [tool]
  * @returns {Promise<History>}
  */
-export function readHistory(root, progress, stop, tool) {
+export async function readHistory(root, progress, stop, tool) {
+  /** @type {Buffer[]} */
+  const chunks = [];
+  const counter = new CommitCounter();
+  let bytes = 0;
+  await runLog(root, LOG_ARGS, (chunk) => {
+    chunks.push(chunk);
+    bytes += chunk.length;
+    counter.push(chunk);
+    progress?.(counter.commits, bytes);
+  }, stop, tool);
+  if (counter.commits === 0) throw noCommits();
+  return { chunks, bytes, commits: counter.commits, earliest: counter.earliest, latest: counter.latest };
+}
+
+/**
+ * Runs `git -C root <args>` with the isolation above and hands each chunk of its output to `data`. Resolves once git
+ * has ended well; rejects with a GitError otherwise. A `data` that throws stops git and rejects with that error.
+ * @param {string} root
+ * @param {string[]} args
+ * @param {(chunk: Buffer) => void} data
+ * @param {AbortSignal} [stop] ends git early; the promise then rejects with the code `stopped`
+ * @param {ReturnType<typeof gitTool>} [tool]
+ * @returns {Promise<void>}
+ */
+export function runLog(root, args, data, stop, tool) {
   return new Promise((resolve, reject) => {
     const { file, cwd, env } = tool ?? gitTool(root);
-    const git = spawn(file, ['-C', root, ...LOG_ARGS], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const git = spawn(file, ['-C', root, ...args], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
     stop?.addEventListener('abort', () => git.kill(), { once: true });
-    /** @type {Buffer[]} */
-    const chunks = [];
-    const counter = new CommitCounter();
-    let bytes = 0;
+    /** @type {unknown} */
+    let failed = null;
     let stderr = '';
     git.stdout.on('data', (/** @type {Buffer} */ chunk) => {
-      chunks.push(chunk);
-      bytes += chunk.length;
-      counter.push(chunk);
-      progress?.(counter.commits, bytes);
+      if (failed !== null) return;
+      try {
+        data(chunk);
+      } catch (err) {
+        failed = err;
+        git.kill();
+      }
     });
     git.stderr.setEncoding('utf8');
     git.stderr.on('data', (/** @type {string} */ text) => {
@@ -156,6 +182,10 @@ export function readHistory(root, progress, stop, tool) {
     });
     git.on('error', () => reject(gitMissing()));
     git.on('close', (status, signal) => {
+      if (failed !== null) {
+        reject(failed);
+        return;
+      }
       if (stop?.aborted || (signal && STOPS.has(signal))) {
         reject(stopped(stop?.aborted ? null : signal));
         return;
@@ -178,11 +208,7 @@ export function readHistory(root, progress, stop, tool) {
         }
         return;
       }
-      if (counter.commits === 0) {
-        reject(noCommits());
-        return;
-      }
-      resolve({ chunks, bytes, commits: counter.commits, earliest: counter.earliest, latest: counter.latest });
+      resolve();
     });
   });
 }
