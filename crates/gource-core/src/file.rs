@@ -69,6 +69,14 @@ pub(crate) struct RFile {
     pub(crate) ext: String,
 }
 
+/// Every file's `pawn.dims`: `set_graphic` with the file graphic, at the
+/// file size. Nothing changes a file's dims after `RFile::new`.
+pub(crate) fn file_dims() -> Vec2 {
+    let size = (FILE_DIAMETER as f64 * 1.05) as f32;
+    let (w, h) = FILE_GRAPHIC_SIZE;
+    Vec2::new(size, size * (h as f32 / w as f32))
+}
+
 impl RFile {
     /// `RFile(name, colour, pos, tagid)`. The file starts hidden.
     pub(crate) fn new(

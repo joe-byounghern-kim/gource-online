@@ -1,7 +1,7 @@
 {
   "name": "gource-player",
   "private": true,
-  "version": "0.2.0-beta.12",
+  "version": "0.2.0-beta.13",
   "description": "The standalone Gource player (viewer.gource.online): playback, options, recording and AI statistics",
   "license": "GPL-3.0-or-later",
   "type": "module",
@@ -35,9 +35,9 @@
     "@gource-online/viewer": "workspace:*"
   },
   "devDependencies": {
-    "@playwright/test": "^1.65.2",
+    "@playwright/test": "^1.66.0",
     "@types/node": "^26.6.11",
     "typescript": "^7.0.2",
-    "vite": "^8.4.2"
+    "vite": "^8.4.4"
   }
 }

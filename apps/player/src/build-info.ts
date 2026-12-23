@@ -5,6 +5,8 @@
 // GOURCE_SOURCE_REF / GOURCE_REPO_URL or `git describe` (vite.config.ts);
 // without Vite (unit tests) the defaults apply.
 
+import { watchLines } from '@gource-online/protocol';
+
 declare const __GOURCE_SOURCE_REF__: string | undefined;
 declare const __GOURCE_REPO_URL__: string | undefined;
 declare const __GOURCE_CLI_VERSION__: string | undefined;
@@ -112,7 +114,7 @@ export function linkPreview(senders: readonly string[]): MetaTag[] {
   ];
 }
 
-/** The offline command for a trusted neutral directory. Never guess a version. */
-export function npxCommand(version: string = CLI_VERSION): string {
-  return version ? `npx --offline -y gource-online@${version} --no-open "/path/to/my repo"` : '';
+/** The line that plays a project on this computer, or null when the build has no version: never guess one. */
+export function npxCommand(windows: boolean, version: string = CLI_VERSION): string | null {
+  return version ? watchLines(version)[windows ? 'windows' : 'unix'] : null;
 }

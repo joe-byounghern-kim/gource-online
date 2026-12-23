@@ -8,13 +8,17 @@ import { USAGE, version } from '../src/args.js';
 
 const skill = readFileSync(new URL('../../../skills/gource-online/SKILL.md', import.meta.url), 'utf8');
 
-test('every quick start uses the same offline CLI outside the checkout', () => {
-  const command = `npx --offline -y gource-online@${version()} --no-open "/path/to/my repo"`;
-  for (const doc of [USAGE, skill, ...['../README.md', '../../../README.md'].map(p => readFileSync(new URL(p, import.meta.url), 'utf8'))]) {
-    assert.ok(doc.includes(command), command);
-    assert.match(doc, /trusted neutral folder/i);
-    assert.doesNotMatch(doc, /cd .*(?:repository|repo).*&& .*npx|npx -y gource-online/);
-  }
+test('an agent runs the pinned CLI offline from outside the checkout', () => {
+  assert.ok(skill.includes(`npx --offline -y gource-online@${version()} --no-open "<repository>"`));
+  assert.match(skill, /trusted neutral folder/i);
+  assert.doesNotMatch(skill, /cd .*(?:repository|repo).*&& .*npx|npx -y gource-online/);
+});
+
+// The line itself is checked against the code, and run, in packages/protocol/test/paste.test.ts.
+test('what a person reads has nothing to replace before it runs', () => {
+  const readmes = ['../README.md', '../../../README.md'].map(p => readFileSync(new URL(p, import.meta.url), 'utf8'));
+  for (const doc of [USAGE, ...readmes]) assert.doesNotMatch(doc, /\/path\/to|npx (?:--offline )?-y gource-online/);
+  for (const doc of readmes) assert.ok(doc.includes(`npx --ignore-scripts gource-online@${version()} "$r"`));
 });
 
 test('public period examples use enclosing UTC dates and exact local instants through DST', () => {

@@ -12,3 +12,8 @@ publish = false
 glam = { workspace = true }
 libm = { workspace = true }
 regex-lite = { workspace = true }
+
+[features]
+# Test aid: every simulation starts with file sleeping on in skip mode
+# (viewer#234), so the whole suite checks that it changes nothing.
+force-file-sleep = []

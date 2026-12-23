@@ -45,8 +45,7 @@ export function helpContent(options: HelpOptions): HTMLElement {
     section('Toolbar', [
       ...(share ? [{ icon: icon('share'), title: 'Copy link', text: 'Copies a link to this view with your settings.' }] : []),
       ...(record ? [{ icon: recordIcon(), title: 'Record', text: 'Saves this view as a video file.' }] : []),
-      { icon: icon('gauge'), title: 'Performance', text: 'Shows the frame rate and how long each frame takes.' },
-      { icon: icon('sliders'), title: 'Settings and styles', text: 'Styles, colours, labels, filters and what to show.' },
+      { icon: icon('sliders'), title: 'Settings and styles', text: 'Styles, colours, labels, filters, what to show and the performance overlay.' },
     ]),
     record
       ? h(

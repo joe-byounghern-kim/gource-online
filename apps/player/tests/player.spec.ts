@@ -6,6 +6,7 @@
 
 import { expect, test } from '@playwright/test';
 import { readFileSync } from 'node:fs';
+import { gitLines, watchLines } from '@gource-online/protocol';
 import { embed, expectState, fragment, got, gotAllTypes, gotEvents, gotTypes, handOver, mockCalls, openPlayer, startOrigins, type Origins, type Part, type Request } from './servers';
 
 let o: Origins;
@@ -115,6 +116,33 @@ test.describe('by postMessage', () => {
     expect(await page.evaluate(() => document.activeElement?.tagName)).toBe('BODY');
   });
 
+  test('a cached Back cannot show a handed-over replay or finish a pending transfer', async ({ page }) => {
+    for (const complete of [true, false]) {
+      await page.goto(`${o.sender}/page.html`);
+      await embed(page, `${o.player}/?mock=1`);
+      await expect.poll(() => gotTypes(page)).toEqual(['ready']);
+      const frame = page.frames().find(f => f.url().startsWith(o.player))!;
+      if (complete) {
+        await handOver(page, o.player);
+        await expect(frame.locator('.viewer-name')).toHaveText('Handed over');
+      } else {
+        await handOver(page, o.player, { parts: ['begin'] });
+      }
+      await frame.evaluate(() => {
+        window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+        window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+      });
+      if (!complete) {
+        await expect.poll(() => gotTypes(page)).toEqual(['ready', 'error:cancelled']);
+        await handOver(page, o.player, { parts: ['chunk', 'end'] });
+      }
+      await expect(frame.locator('main.player')).toHaveAttribute('data-state', 'idle');
+      await expect(frame.locator('.screen-viewer')).toHaveCount(0);
+      expect(await frame.evaluate(() => window.__gource === undefined)).toBe(true);
+      await expect(frame.locator('body')).not.toContainText('Handed over');
+    }
+  });
+
   test('new window: the page that opened the player, under the hosted sender\'s COOP, hands over a log', async ({ page }) => {
     await page.goto(`${o.sender}/page.html`);
     const opened = await openPlayer(page, `${o.player}/?mock=1`);
@@ -138,6 +166,7 @@ test.describe('by postMessage', () => {
 
     // A setting changed now works for this log and is gone from storage, also after it.
     await opened.getByRole('button', { name: 'Settings' }).click();
+    await opened.locator('.panel-more > summary').click();
     await opened.locator('#control-panel [data-section="style"] > summary').click();
     await opened.locator('#opt-user-style-preset').selectOption('glowing-hats');
     await expect.poll(() => mockCalls(opened)).toContainEqual(expect.stringContaining('set_option(user-style,assisted'));
@@ -149,6 +178,7 @@ test.describe('by postMessage', () => {
     await expectState(page, 'playing');
     await expect(page).toHaveTitle('Public repo · Gource player');
     await page.getByRole('button', { name: 'Settings' }).click();
+    await page.locator('.panel-more > summary').click();
     await page.locator('#control-panel [data-section="style"] > summary').click();
     await page.locator('#opt-user-style-preset').selectOption('glowing-hats');
     await expect.poll(() => page.evaluate(() => localStorage.getItem('gource.ai-options.v1'))).toContain('assisted');
@@ -677,8 +707,8 @@ test.describe('events for the page that opened or embeds the player', () => {
     await opened.getByRole('button', { name: 'Open another log' }).click();
     await expect.poll(async () => (await gotEvents(page)).map((e) => e.event)).toEqual(['log_opened', 'playback_started', 'playback_ended']);
     expect((await gotEvents(page))[2]!.props).toEqual({ watched_s: expect.any(Number), completed: true });
-    // The handoff's own messages are unchanged.
-    expect(await gotTypes(page)).toEqual(['ready', 'ack']);
+    // The handoff's own messages are unchanged; the end of the replay is said once, apart from the session's events.
+    expect(await gotAllTypes(page)).toEqual(['features', 'ready', 'ack', 'replay-ended']);
   });
 
   test('a log by URL from a sender\'s window: the opener is cut at once, and the sender still hears playback', async ({ page }) => {
@@ -692,6 +722,7 @@ test.describe('events for the page that opened or embeds the player', () => {
     // A page closing ends playback too.
     await opened.goto('about:blank');
     await expect.poll(async () => (await gotEvents(page)).map((e) => e.event)).toContain('playback_ended');
+    // No handoff message.
     expect(await gotTypes(page)).toEqual([]);
   });
 
@@ -739,6 +770,7 @@ test.describe('local file', () => {
     await handOver(page, o.player);
     await expectState(opened, 'playing');
     await opened.getByRole('button', { name: 'Settings' }).click();
+    await opened.locator('.panel-more > summary').click();
     await opened.locator('#control-panel [data-section="style"] > summary').click();
     await opened.locator('#opt-user-style-preset').selectOption('glowing-hats');
     await opened.getByRole('button', { name: 'Open another log' }).click();
@@ -750,6 +782,7 @@ test.describe('local file', () => {
     await expectState(opened, 'playing');
     await expect(opened).toHaveTitle('mine.log · Gource player');
     await opened.getByRole('button', { name: 'Settings' }).click();
+    await opened.locator('.panel-more > summary').click();
     await opened.locator('#control-panel [data-section="style"] > summary').click();
     await opened.locator('#opt-user-style-preset').selectOption('glowing-hats');
     await expect.poll(() => opened.evaluate(() => localStorage.getItem('gource.ai-options.v1'))).toContain('assisted');
@@ -788,6 +821,8 @@ test.describe('local file', () => {
 });
 
 test.describe('the start screen', () => {
+  // The test pages are not https, so the line names the public player.
+  const OPEN_HERE = { say: 'Open it here:', url: 'https://viewer.gource.online/' };
   const CLI_VERSION = JSON.parse(readFileSync(new URL('../../cli/package.json', import.meta.url), 'utf8')).version as string;
 
   /** Records whether the start screen was ever on screen, from the first mutation of the page. */
@@ -809,10 +844,16 @@ test.describe('the start screen', () => {
     // One way to open a file at a time: the bar's is for the states without the start screen.
     await expect(page.locator('.player-bar .player-open')).toBeHidden();
     await expect(start).toContainText('The file is read in this browser. Nothing is uploaded.');
+    // Opening a file and the hosted site come first; how to make a file, and what Gource is, are folded under them.
+    const folds = start.locator('details');
+    await expect(folds).toHaveCount(2);
+    for (const fold of await folds.all()) await expect(fold).not.toHaveAttribute('open', /.*/);
+    await start.getByText('No log file yet?').click();
+    await start.getByText('About Gource and this player').click();
 
     const git = start.getByLabel('git command', { exact: true });
-    await expect(git).toHaveText(/^git -C "\/path\/to\/my repo" -c protocol\.allow=never -c core\.quotepath=off log --reverse --raw .* --output="\/private\/folder\/history\.gitlog"$/);
-    await expect(start.getByLabel('npx command', { exact: true })).toHaveText(`npx --offline -y gource-online@${CLI_VERSION} --no-open "/path/to/my repo"`);
+    await expect(git).toHaveText(gitLines(OPEN_HERE).unix);
+    await expect(start.getByLabel('npx command', { exact: true })).toHaveText(watchLines(CLI_VERSION).unix);
 
     const link = (name: string | RegExp) => start.getByRole('link', { name });
     // The test build's senders are not gource.online, so the hosted site is gource.online.
@@ -849,6 +890,7 @@ test.describe('the start screen', () => {
     await page.goto(`${o.player}/?mock=1`);
     await expectState(page, 'idle');
     const start = page.locator('.player-empty');
+    await start.getByText('No log file yet?').click();
     for (const name of ['git command', 'npx command']) {
       // Each command has its own status, and the first one's "Copied" stays for 4 s: check the one beside the button.
       const block = start.locator('.start-command', { has: page.getByRole('button', { name: `Copy the ${name}` }) });
@@ -861,9 +903,10 @@ test.describe('the start screen', () => {
     await bare.addInitScript(() => Object.defineProperty(Navigator.prototype, 'clipboard', { get: () => undefined }));
     await bare.goto(`${o.player}/?mock=1`);
     await expectState(bare, 'idle');
+    await bare.getByText('No log file yet?').click();
     await bare.getByRole('button', { name: 'Copy the npx command' }).click();
     await expect(bare.locator('.player-empty').getByRole('status').filter({ hasText: 'press Ctrl+C' })).toHaveCount(1);
-    expect(await bare.evaluate(() => window.getSelection()?.toString())).toBe(`npx --offline -y gource-online@${CLI_VERSION} --no-open "/path/to/my repo"`);
+    expect(await bare.evaluate(() => window.getSelection()?.toString())).toBe(watchLines(CLI_VERSION).unix);
   });
 
   test('works with the keyboard, and fits a 390px-wide screen', async ({ page }) => {
@@ -873,10 +916,19 @@ test.describe('the start screen', () => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
     await page.keyboard.press('Tab');
     await expect(page.getByRole('button', { name: 'Open a log file' })).toBeFocused();
+    // Then the hosted site, then the fold with the commands, which Enter opens.
     await page.keyboard.press('Tab');
-    await expect(page.getByRole('button', { name: 'Copy the git command' })).toBeFocused();
+    await expect(page.getByRole('link', { name: /^Go to gource\.online/ })).toBeFocused();
     await page.keyboard.press('Tab');
-    await expect(page.getByLabel('git command', { exact: true })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('details.start-howto')).toHaveAttribute('open', '');
+    await page.keyboard.press('Tab');
+    for (const name of ['npx command', 'git command']) {
+      await expect(page.getByRole('button', { name: `Copy the ${name}` })).toBeFocused();
+      await page.keyboard.press('Tab');
+      await expect(page.getByLabel(name, { exact: true })).toBeFocused();
+      await page.keyboard.press('Tab');
+    }
   });
 
   test('never shows while a log by link loads or a page hands one over', async ({ page }) => {

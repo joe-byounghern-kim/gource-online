@@ -91,6 +91,7 @@ use std::collections::{BTreeMap, VecDeque};
 use glam::{Vec2, Vec3};
 
 use crate::action::{PR_CLOSED_COLOUR, PR_MERGED_COLOUR, RAction};
+use crate::areas::AreaOrder;
 use crate::arena::Arena;
 use crate::avatar::AvatarSpec;
 use crate::bounds::Bounds2D;
@@ -116,12 +117,18 @@ mod attr;
 mod avatar_tests;
 mod extract;
 mod input;
+mod live;
+#[cfg(test)]
+mod live_tests;
 #[cfg(test)]
 mod pr_tests;
+mod scene_dump;
 mod seek;
 #[cfg(test)]
 mod seek_tests;
 
+use crate::sleep::FileSleep;
+pub use crate::sleep::SleepStats;
 pub use attr::{AgentStats, AttrStats, AttrTotals, ModelStats, STATS_MAX_AGENTS, STATS_MAX_MODELS};
 pub use seek::RecordPreparation;
 
@@ -413,10 +420,31 @@ pub struct Simulation {
     // --- seeking (sim/seek.rs) ---
     timeline: Timeline,
     timeline_key: Option<seek::TimelineKey>,
+    /// repo-areas: each area with the index of the first commit that brings
+    /// it (`area_change`), for the log of that many commits; dropped when an
+    /// option changes. A seek takes the areas before its cursor from it.
+    area_firsts: Option<(usize, Vec<(u32, String)>)>,
+    /// repo-areas was on at the last tick: switching it on takes the order
+    /// of the part of the log already played.
+    areas_order_live: bool,
     /// The stop-date cut off a later, visible commit in the selected period.
     timeline_clipped: bool,
     /// Layout ticks owed since the last seek.
     settle_ticks: u32,
+
+    // --- live mode (sim/live.rs) ---
+    /// The clock's floor while a live log grows, unix seconds; `None` when
+    /// not live (see [`Simulation::set_live_floor`]).
+    live_floor: Option<i64>,
+    /// The display cap: above this many files (0: no cap) those unchanged
+    /// for longest leave the tree.
+    file_cap: usize,
+    /// Files in the order they were last touched, oldest first, with the
+    /// touch number (an entry is stale once the file was touched again).
+    cap_queue: VecDeque<(FileId, u64)>,
+    /// The last touch number by file slot.
+    cap_touches: Vec<u64>,
+    cap_seq: u64,
 }
 
 impl Simulation {
@@ -528,8 +556,15 @@ impl Simulation {
             spare_textbox_lines: Vec::with_capacity(2),
             timeline: Timeline::default(),
             timeline_key: None,
+            area_firsts: None,
+            areas_order_live: false,
             timeline_clipped: false,
             settle_ticks: 0,
+            live_floor: None,
+            file_cap: 0,
+            cap_queue: VecDeque::new(),
+            cap_touches: Vec::new(),
+            cap_seq: 0,
             settings,
         };
 
@@ -543,6 +578,41 @@ impl Simulation {
         sim.set_camera_mode(track);
         sim.reset();
         sim
+    }
+
+    /// Turn on file sleeping in shadow mode (viewer#234): every file still
+    /// runs its logic, and a shadow counts what sleeping files would have
+    /// skipped and every prediction that failed. Nothing it does changes
+    /// the simulation. Starts counting from here.
+    pub fn enable_sleep_shadow(&mut self) {
+        // a skipping predecessor gives every sleeping file its clock back
+        self.tree.reset_file_sleep();
+        self.tree.sleep = Some(Box::new(FileSleep::shadow()));
+    }
+
+    /// Turn on file sleeping (viewer#234): a settled file stops running its
+    /// logic until something wakes it. The simulation stays bit-identical to
+    /// the one without it; shadow mode is the check. Starts from here.
+    pub fn enable_file_sleep(&mut self) {
+        self.tree.reset_file_sleep();
+        self.tree.sleep = Some(Box::new(FileSleep::skipping()));
+    }
+
+    /// Turn file sleeping off: every sleeping file wakes, and every file
+    /// runs its logic again (the reference path).
+    pub fn disable_file_sleep(&mut self) {
+        self.tree.reset_file_sleep();
+        self.tree.sleep = None;
+    }
+
+    /// Whether file sleeping is on and skipping (not in shadow mode).
+    pub fn file_sleep_skips(&self) -> bool {
+        self.tree.sleep.as_ref().is_some_and(|s| s.skips())
+    }
+
+    /// What file sleeping counted, when it is on.
+    pub fn sleep_stats(&self) -> Option<SleepStats> {
+        self.tree.sleep.as_ref().map(|s| s.stats)
     }
 
     pub fn settings(&self) -> &Settings {
@@ -639,7 +709,7 @@ impl Simulation {
             })
     }
 
-    fn visible_commit(&mut self, log: &EventLog, index: usize) -> bool {
+    pub(crate) fn visible_commit(&mut self, log: &EventLog, index: usize) -> bool {
         if !self.filters.commit_is_valid(log, index) {
             return false;
         }
@@ -660,6 +730,87 @@ impl Simulation {
                         _ => true,
                     }
             })
+    }
+
+    /// repo-areas (viewer#232): the path whose area change `offset` of
+    /// commit `index` brings, by the one rule playback and the prefix scans
+    /// share: a pull-request lifecycle row unless pull requests are hidden
+    /// (playback consumes it even in a commit it does not show, and an
+    /// initial context row too), and any change of a shown commit (playback
+    /// adds the file whatever the change, a deletion included), each only
+    /// when its path passes the filters. Directories do not count.
+    pub(crate) fn area_change<'a>(
+        &mut self,
+        log: &'a EventLog,
+        index: usize,
+        offset: usize,
+        visible: bool,
+    ) -> Option<&'a str> {
+        let change = &log.commit(index).changes[offset];
+        let path = log.str(change.path);
+        if path.ends_with('/') || !self.filters.file_passes(log, change.path) {
+            return None;
+        }
+        let first = log.records()[index].first_change as usize;
+        if matches!(log.pr_change(first + offset), Some(PrPayload::Lifecycle(_))) {
+            (!self.settings.hide_pull_requests).then_some(path)
+        } else {
+            visible.then_some(path)
+        }
+    }
+
+    /// Note the areas commit `index` brings into `order`.
+    fn note_commit_areas(
+        &mut self,
+        log: &EventLog,
+        index: usize,
+        visible: bool,
+        order: &mut AreaOrder,
+    ) {
+        for offset in 0..log.commit(index).changes.len() {
+            if let Some(path) = self.area_change(log, index, offset, visible) {
+                order.note(path);
+            }
+        }
+    }
+
+    /// The areas of every commit before `cursor`, in the order playback
+    /// gives them. The first scan of a log walks all of it once; later ones
+    /// read the result.
+    pub(crate) fn area_order_prefix(&mut self, log: &EventLog, cursor: usize) -> AreaOrder {
+        let count = log.commit_count();
+        let firsts = match self.area_firsts.take() {
+            Some((n, firsts)) if n == count => firsts,
+            _ => {
+                let mut seen = AreaOrder::default();
+                let mut firsts = Vec::new();
+                for index in 0..count {
+                    let visible = self.visible_commit(log, index);
+                    for offset in 0..log.commit(index).changes.len() {
+                        if let Some(path) = self.area_change(log, index, offset, visible)
+                            && seen.note(path)
+                        {
+                            firsts.push((index as u32, seen.last().unwrap_or("").to_string()));
+                        }
+                    }
+                }
+                firsts
+            }
+        };
+        let mut order = AreaOrder::default();
+        for (_, name) in firsts.iter().take_while(|(i, _)| (*i as usize) < cursor) {
+            order.index(name);
+        }
+        self.area_firsts = Some((count, firsts));
+        order
+    }
+
+    /// repo-areas: take the order of the part of the log before `cursor`.
+    fn order_areas_before(&mut self, log: &EventLog, cursor: usize) {
+        if self.settings.repo_areas && cursor > 0 {
+            let order = self.area_order_prefix(log, cursor);
+            self.tree.areas.replace_order(order);
+        }
     }
 
     fn materialize_pr(&mut self, log: &EventLog, key: PrKey) -> Option<FileId> {
@@ -693,6 +844,7 @@ impl Simulation {
                 file
             }
         };
+        self.tree.wake_file(file);
         self.tree.files[file].set_pr(key, node.generation);
         self.tree.set_file_hidden(file, false);
         Some(file)
@@ -759,6 +911,11 @@ impl Simulation {
     /// changes).
     pub fn set_option(&mut self, name: &str, value: &str) -> Result<OptionEffect, OptionError> {
         let effect = self.settings.apply_option(name, value)?;
+        // hide-pull-requests decides which areas commits bring (the filters
+        // do too, but they take effect through a restart, a new simulation)
+        if crate::options::canonical_name(name) == "hide-pull-requests" {
+            self.area_firsts = None;
+        }
         match crate::options::canonical_name(name) {
             "camera-mode" => {
                 let track = self.settings.camera_mode == CameraMode::Track;
@@ -784,6 +941,7 @@ impl Simulation {
             }
             "filename-time" => {
                 let t = self.settings.filename_time;
+                self.tree.wake_all_files();
                 for (_, file) in self.tree.files.iter_mut() {
                     file.pawn.nametime = t;
                 }
@@ -922,12 +1080,19 @@ impl Simulation {
             settings.file_idle_time = t;
         }
         let mut fresh = Simulation::new(settings);
+        // file sleeping stays on, counting on
+        fresh.tree.sleep = self.tree.sleep.take().map(|mut s| {
+            s.clear();
+            s
+        });
         fresh.viewport = self.viewport;
         fresh.ui_scale = self.ui_scale;
         fresh.pointer = self.pointer;
         fresh.keys = self.keys;
         fresh.mousepos = self.mousepos;
         fresh.camera_focus = std::mem::take(&mut self.camera_focus);
+        fresh.live_floor = self.live_floor;
+        fresh.file_cap = self.file_cap;
         fresh.seen_strings = log.string_count();
         *self = fresh;
     }
@@ -1147,6 +1312,8 @@ impl Simulation {
         }
 
         self.initialised = true;
+        // repo-areas: the commits before the start date count, as for a seek
+        self.order_areas_before(log, self.cursor);
         if self.cursor > 0 && log.has_pr() {
             self.fold_pr_prefix(log, self.cursor);
             // Seed context uses the selected replay boundary even if no later
@@ -1184,6 +1351,7 @@ impl Simulation {
 
         self.rewind();
         self.cursor = log.index_at_fraction(fraction);
+        self.order_areas_before(log, self.cursor);
         if log.has_pr() {
             self.fold_pr_prefix(log, self.cursor);
         }
@@ -1353,6 +1521,11 @@ impl Simulation {
             self.manual_camera = true;
         }
 
+        // repo-areas keeps its grid upright: no rotation, manual or automatic
+        if self.settings.repo_areas {
+            self.rotate_angle = 0.0;
+        }
+
         // apply rotation
         if self.rotate_angle != 0.0 {
             let s = libm::sinf(self.rotate_angle);
@@ -1385,8 +1558,25 @@ impl Simulation {
             self.recolour = false;
         }
 
+        if self.settings.repo_areas && !self.areas_order_live {
+            // the commits processed so far: those before the next one queued
+            let played = self.commit_queue.front().copied().unwrap_or(self.cursor);
+            self.order_areas_before(log, played);
+        }
+        self.areas_order_live = self.settings.repo_areas;
+
         // still want to update camera while paused
         if self.paused {
+            // repo-areas: switched on or off while paused, the cells take
+            // (or give up) their places without playing a commit or moving
+            // the clock
+            if self.settings.repo_areas || self.tree.areas_on {
+                self.tree.areas_on = self.settings.repo_areas;
+                self.tree.number_tree();
+                self.tree.layout_areas(dt);
+                // the areas moved nodes under the numbering
+                self.tree.tour_valid = false;
+            }
             self.update_bounds();
             self.interact_users();
             self.tree.interact_dirs();
@@ -1422,20 +1612,25 @@ impl Simulation {
         }
 
         // set current time
-        let time_inc = (dt as f64 * 86400.0 * self.settings.days_per_second as f64) as f32;
-        let seconds = time_inc as i32;
+        if let Some(floor) = self.live_floor {
+            // live: the clock follows the floor, never goes back
+            self.follow_live_floor(floor);
+        } else {
+            let time_inc = (dt as f64 * 86400.0 * self.settings.days_per_second as f64) as f32;
+            let seconds = time_inc as i32;
 
-        self.subseconds += time_inc - seconds as f32;
+            self.subseconds += time_inc - seconds as f32;
 
-        if (self.subseconds as f64) >= 1.0 {
-            let whole = self.subseconds as i32;
-            self.currtime = self.currtime.saturating_add(whole as i64);
-            self.subseconds -= whole as f32;
+            if (self.subseconds as f64) >= 1.0 {
+                let whole = self.subseconds as i32;
+                self.currtime = self.currtime.saturating_add(whole as i64);
+                self.subseconds -= whole as f32;
+            }
+
+            // saturating: a log can hold timestamps up to i64::MAX (`atoll`
+            // semantics); Gource's time_t would wrap, this clock stops there
+            self.currtime = self.currtime.saturating_add(seconds as i64);
         }
-
-        // saturating: a log can hold timestamps up to i64::MAX (`atoll`
-        // semantics); Gource's time_t would wrap, this clock stops there
-        self.currtime = self.currtime.saturating_add(seconds as i64);
 
         // delete files
         let mut removed = std::mem::take(&mut self.scratch_removed);
@@ -1451,10 +1646,11 @@ impl Simulation {
         while let Some(&index) = self.commit_queue.front() {
             let timestamp = log.commit(index).timestamp;
 
-            // auto skip ahead, unless stop_position_reached
+            // auto skip ahead, unless stop_position_reached (never live)
             if self.settings.auto_skip_seconds as f64 >= 0.0
                 && self.idle_time >= self.settings.auto_skip_seconds
                 && !self.stop_position_reached
+                && self.live_floor.is_none()
             {
                 self.currtime = timestamp;
                 self.lasttime = timestamp;
@@ -1467,7 +1663,8 @@ impl Simulation {
 
             self.process_commit(log, index, t);
 
-            if self.settings.no_time_travel {
+            // live: an older commit plays at once without moving the clock
+            if self.settings.no_time_travel || self.live_floor.is_some() {
                 if timestamp > self.lasttime {
                     self.lasttime = timestamp;
                 }
@@ -1484,6 +1681,10 @@ impl Simulation {
             self.commit_queue.pop_front();
         }
 
+        if self.file_cap > 0 {
+            self.enforce_file_cap();
+        }
+
         // reset loop counters
         self.user_inner_loops = 0;
         self.tree.dir_inner_loops = 0;
@@ -1498,7 +1699,8 @@ impl Simulation {
 
         self.update_camera(dt);
 
-        let display_time = if !self.commit_queue.is_empty() {
+        // live: the date is the clock's, also while no commit waits
+        let display_time = if !self.commit_queue.is_empty() || self.live_floor.is_some() {
             self.currtime
         } else {
             self.lasttime
@@ -1628,6 +1830,13 @@ impl Simulation {
             self.count_played(commit.attrs);
         }
         let attr = commit.attrs;
+        // repo-areas: the order areas take (switching the option on takes
+        // the order of what was played before, `order_areas_before`)
+        if self.settings.repo_areas {
+            let mut order = std::mem::take(&mut self.tree.areas.order);
+            self.note_commit_areas(log, index, visible, &mut order);
+            self.tree.areas.order = order;
+        }
         let mut dirs = std::mem::take(&mut self.scratch_dirs);
         let mut dir_files = std::mem::take(&mut self.scratch_files);
 
@@ -1784,6 +1993,9 @@ impl Simulation {
         };
 
         self.commit_seq += 1;
+        if self.file_cap > 0 {
+            self.cap_touch(file);
+        }
 
         let action = match change.kind {
             ChangeKind::Delete => RAction::remove(file, timestamp, t),
@@ -2052,7 +2264,8 @@ impl Simulation {
     /// `Gource::updateCamera`.
     fn update_camera(&mut self, dt: f32) {
         // camera tracking
-        let mut auto_rotate = !self.manual_rotate && !self.settings.disable_auto_rotate;
+        let mut auto_rotate =
+            !self.manual_rotate && !self.settings.disable_auto_rotate && !self.settings.repo_areas;
 
         if self.manual_camera {
             if self.cursor_move.dot(self.cursor_move) > 0.0 {
@@ -2073,6 +2286,7 @@ impl Simulation {
                 self.cursor_move = Vec2::ZERO;
             }
         } else {
+            let mut fit_cells = false;
             let cambounds = if self.track_users
                 && (self.selected_file.is_some() || self.selected_user.is_some())
             {
@@ -2090,12 +2304,30 @@ impl Simulation {
                 let focus = (!self.camera_focus.is_empty())
                     .then(|| self.tree.dir_bounds_under(&self.camera_focus))
                     .filter(|b| !b.first);
-                focus.unwrap_or(*self.tree.dir_bounds())
+                match focus {
+                    Some(focus) => focus,
+                    None => {
+                        // repo-areas: frame the cells, not only the trees in
+                        // them, and fit them whole on any screen shape
+                        let mut bounds = *self.tree.dir_bounds();
+                        if self.settings.repo_areas
+                            && let Some(cells) = self.tree.areas.bounds()
+                        {
+                            bounds.update_bounds(&cells);
+                            fit_cells = true;
+                        }
+                        bounds
+                    }
+                }
             };
 
             let aspect = self.aspect_ratio();
-            self.camera
-                .adjust(&cambounds, !self.manual_zoom, aspect, &self.settings);
+            if fit_cells && !self.manual_zoom {
+                self.camera.adjust_fit(&cambounds, aspect, &self.settings);
+            } else {
+                self.camera
+                    .adjust(&cambounds, !self.manual_zoom, aspect, &self.settings);
+            }
         }
 
         self.camera.logic(dt);
@@ -2239,9 +2471,10 @@ impl Simulation {
         }
 
         if let Some(f) = self.selected_file.take()
-            && let Some(file) = self.tree.files.get_mut(f)
+            && self.tree.files.contains(f)
         {
-            file.set_selected(false);
+            self.tree.wake_file(f);
+            self.tree.files[f].set_selected(false);
         }
 
         // deselect current user
@@ -2282,9 +2515,10 @@ impl Simulation {
 
         // deselect current file
         if let Some(f) = self.selected_file.take()
-            && let Some(old) = self.tree.files.get_mut(f)
+            && self.tree.files.contains(f)
         {
-            old.set_selected(false);
+            self.tree.wake_file(f);
+            self.tree.files[f].set_selected(false);
         }
 
         // if no file return
@@ -2293,6 +2527,7 @@ impl Simulation {
         };
 
         self.selected_file = Some(f);
+        self.tree.wake_file(f);
         self.tree.files[f].set_selected(true);
     }
 

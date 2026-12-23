@@ -530,12 +530,24 @@ test('dry run, PNG still, remembered values, presets', async ({ page }) => {
   expect(await page.evaluate(() => localStorage.getItem('gource.record.presets'))).not.toContain('vertical');
 });
 
-test('T-25: no Record on touch-first narrow screens; storage that throws leaves the dialog working', async ({ browser }) => {
+test('T-25: no Record on touch-first narrow screens, and a link\'s record=1 plays with one neutral line; storage that throws leaves the dialog working', async ({ browser }) => {
   const touch = await browser.newContext({ hasTouch: true, isMobile: true, viewport: { width: 400, height: 800 } });
   const p = await touch.newPage();
   await p.goto(playing(LOG, {}, RECORDING));
   await expect(p.locator('[data-screen="viewer"]')).toBeVisible();
   await expect(p.locator('.record-btn')).toBeHidden();
+  // A link that asks for a recording: the log plays, the dialog never opens, one neutral line says where it works.
+  await p.goto(playing(LOG, {}, `${RECORDING}&record=1`));
+  await expect(p.locator('[data-screen="viewer"]')).toBeVisible();
+  const note = p.getByRole('status').filter({ hasText: 'Recording works on a computer in Chrome or Edge.' });
+  await expect(note).toBeVisible();
+  await expect(note).toHaveClass(/is-info/);
+  await expect(note).not.toHaveCSS('color', 'rgb(98, 210, 111)');
+  await expect(p.locator('.play-btn')).toHaveAttribute('aria-label', 'Pause');
+  await p.waitForTimeout(1000);
+  await expect(p.getByRole('dialog')).toHaveCount(0);
+  await note.getByRole('button', { name: 'Dismiss' }).tap();
+  await expect(note).toBeHidden();
   await touch.close();
 
   const ctx = await browser.newContext();

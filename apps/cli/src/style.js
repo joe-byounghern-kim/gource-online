@@ -49,6 +49,28 @@ export function style(color) {
   };
 }
 
+/** Terminals known to open an OSC 8 link, by TERM_PROGRAM. Others get plain text, which most of them link themselves. */
+const LINK_PROGRAMS = ['iTerm.app', 'vscode', 'WezTerm', 'ghostty', 'Orca'];
+
+/**
+ * Whether to write links as OSC 8 hyperlinks: only to a terminal that takes colour and is known to open them. Never
+ * through tmux or screen, which may drop or garble them.
+ * @param {{ isTTY?: boolean }} stream
+ * @param {NodeJS.ProcessEnv} env
+ */
+export function useLinks(stream, env) {
+  if (!useColor(stream, env) || env.TMUX || env.STY) return false;
+  return LINK_PROGRAMS.includes(env.TERM_PROGRAM ?? '') || Boolean(env.WT_SESSION || env.KITTY_WINDOW_ID) || Number(env.VTE_VERSION) >= 5000;
+}
+
+/**
+ * `text` as a link to `url`, or as it is. A URL holds no control character, so nothing in it can end the sequence.
+ * @param {boolean} links
+ */
+export function linker(links) {
+  return (/** @type {string} */ url, text = url) => (links ? `\x1b]8;;${url}\x1b\\${text}\x1b]8;;\x1b\\` : text);
+}
+
 /** Windows terminals that draw Unicode marks (TERM values and the variables each one sets). */
 const WINDOWS_UNICODE_TERM = ['xterm-256color', 'alacritty', 'rxvt-unicode', 'rxvt-unicode-256color'];
 

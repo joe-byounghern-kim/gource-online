@@ -94,6 +94,9 @@ export class ControlPanel {
   private readonly styleIntent: HTMLElement;
   private readonly styleFlash: HTMLElement;
   private readonly styleError: HTMLElement;
+  private readonly closeBtn: HTMLButtonElement;
+  private readonly heading: HTMLElement;
+  private readonly tools: HTMLElement;
 
   constructor(host: PanelHost, values: Map<string, string>, onClose: () => void) {
     this.host = host;
@@ -126,11 +129,16 @@ export class ControlPanel {
       this.styleError,
     );
 
-    const body = h('div.panel-body', {}, style);
+    // Style leads at every width. Keep the desktop sections ready inside the disclosure.
+    const media = typeof window.matchMedia === 'function' ? window.matchMedia('(max-width: 640px)') : null;
+    const narrow = media?.matches ?? false;
+    const options = h('div.panel-more-body');
+    const more = h('details.panel-more', {}, h('summary.panel-more-summary', {}, 'More options'), options);
+    const body = h('div.panel-body', {}, style, more);
     for (const section of SECTIONS) {
       const custom = host.section?.(section.id);
       if (custom) {
-        body.append(custom);
+        options.append(custom);
         continue;
       }
       const defs = OPTION_DEFS.filter((d) => d.section === section.id);
@@ -138,28 +146,44 @@ export class ControlPanel {
       if (section.note) content.append(h('p.section-note', {}, section.note));
       for (const def of defs) content.append(this.build(def, section.id));
       if (section.id === 'filters') content.append(h('div.filter-actions', {}, this.applyBtn, this.applyStatus));
-      body.append(
+      options.append(
         h(
           'details.panel-section',
-          { 'data-section': section.id, open: section.id === 'look' || section.id === 'playback' },
+          { 'data-section': section.id, open: !narrow && (section.id === 'look' || section.id === 'playback') },
           h('summary', {}, section.title),
           content,
         ),
       );
     }
 
+    this.closeBtn = h('button.icon-btn', { type: 'button', 'aria-label': 'Close settings', onclick: onClose }, icon('close'));
+    this.heading = h('h2', { tabindex: '-1' }, 'Settings');
+    this.tools = h('div.panel-tools');
+    this.tools.hidden = true;
+    options.append(this.tools);
     this.el = h(
       'aside.panel',
       { id: 'control-panel', 'aria-label': 'Visualisation settings' },
-      h(
-        'header.panel-head',
-        {},
-        h('h2', {}, 'Settings'),
-        h('button.icon-btn', { type: 'button', 'aria-label': 'Close settings', onclick: onClose }, icon('close')),
-      ),
+      h('header.panel-head', {}, this.heading, h('div.panel-head-tools', {}, this.closeBtn)),
       body,
     );
     this.syncStyle();
+  }
+
+  /** Moves keyboard focus into the panel, on its heading (the panel just opened). */
+  focusHeading(): void {
+    this.heading.focus({ preventScroll: true });
+  }
+
+  /** A button in the panel's head, before Close (the viewer's help). */
+  addHeadButton(button: HTMLButtonElement): void {
+    this.closeBtn.before(button);
+  }
+
+  /** A tool at the end of the panel, after Gource's options (the performance overlay). */
+  appendTools(...nodes: HTMLElement[]): void {
+    this.tools.append(...nodes);
+    this.tools.hidden = false;
   }
 
   /** Shows which style the options are now: a choice, or Custom once the viewer changed one of its options. */

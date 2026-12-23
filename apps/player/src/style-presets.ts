@@ -85,6 +85,8 @@ const NOT_STYLE: ReadonlySet<string> = new Set([
   'loop',
   'no-time-travel',
   'title',
+  // How precise the history's times are.
+  'date-format',
   // Custom avatars' default faces (viewer#182), like hidden avatars, are the viewer's.
   'avatar-faces',
   // Pull requests.

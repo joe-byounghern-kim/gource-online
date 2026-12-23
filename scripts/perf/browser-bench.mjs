@@ -4,8 +4,8 @@
 // Browser benchmark of the release wasm build in headless Chrome.
 //
 //   node scripts/perf/browser-bench.mjs --base http://127.0.0.1:18803 \
-//        --log /perf/stress.log [--mode fixed|realtime] [--gpu nvidia|gl|swiftshader]
-//        [--frames 3000] [--seconds 60] [--finish] [--options 'seconds-per-day=1&hide=date']
+//        --log /perf/stress.log [--mode fixed|realtime] [--gpu nvidia|gl|metal|default|swiftshader]
+//        [--frames 3000] [--tail 300] [--seconds 60] [--finish] [--options 'seconds-per-day=1&hide=date']
 //        [--profile out.cpuprofile] [--json out.json] [--viewport 1280x720]
 //
 // Every mode first loads `<base>/#src=<log>` (a test build, stage-site.sh) and
@@ -16,7 +16,9 @@
 // fixed:    `?fixed-dt=1/60`; after the log is complete, runs --frames ticks of
 //           window.__gource.step(1) and reads EngineStatus.last_{sim,build,gpu}_ms
 //           after each, i.e. the same frames `gource-rs bench` runs natively
-//           (sim = update + extract_view). --finish adds a 1x1 readPixels
+//           (sim = update + extract_view). --tail N also summarises the
+//           last N ticks on their own, as `gource-rs bench --tail` does.
+//           --finish adds a 1x1 readPixels
 //           after each step, which waits for Chrome's GPU process to finish
 //           the frame (gl.finish() does not block in Chrome), so GPU-side
 //           cost shows up as `gpu wait`.
@@ -37,7 +39,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const { chromium } = await import(resolve(here, '../../apps/player/node_modules/@playwright/test/index.mjs'));
 
 function parseArgs(argv) {
-  const out = { mode: 'fixed', gpu: 'nvidia', frames: 3000, seconds: 60, viewport: '1280x720', options: '', finish: false };
+  const out = { mode: 'fixed', gpu: 'nvidia', frames: 3000, tail: 0, seconds: 60, viewport: '1280x720', options: '', finish: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const take = () => argv[++i];
@@ -47,6 +49,7 @@ function parseArgs(argv) {
       case '--mode': out.mode = take(); break;
       case '--gpu': out.gpu = take(); break;
       case '--frames': out.frames = Number(take()); break;
+      case '--tail': out.tail = Number(take()); break;
       case '--seconds': out.seconds = Number(take()); break;
       case '--viewport': out.viewport = take(); break;
       case '--options': out.options = take(); break;
@@ -57,12 +60,19 @@ function parseArgs(argv) {
     }
   }
   if (!out.base || !out.log) throw new Error('--base and --log are required');
+  if (!Number.isInteger(out.frames) || out.frames < 1) throw new Error('--frames must be an integer of at least 1');
+  if (!Number.isInteger(out.tail) || out.tail < 0 || out.tail > out.frames) {
+    throw new Error(`--tail must be an integer from 0 to --frames (${out.frames})`);
+  }
   return out;
 }
 
 const GPU_ARGS = {
   nvidia: ['--use-angle=vulkan', '--enable-features=Vulkan', '--ignore-gpu-blocklist', '--enable-gpu'],
   gl: ['--use-angle=gl', '--ignore-gpu-blocklist', '--enable-gpu'],
+  // macOS: ANGLE's Metal backend, what Chrome uses there by default.
+  metal: ['--use-angle=metal', '--ignore-gpu-blocklist', '--enable-gpu'],
+  default: [],
   swiftshader: ['--enable-unsafe-swiftshader', '--use-angle=swiftshader'],
 };
 
@@ -123,12 +133,41 @@ const url = `${args.base}/${query}#${fragment}`;
 const result = { url, mode: args.mode, gpu: args.gpu, viewport: args.viewport };
 
 // --- load phase -----------------------------------------------------------
+// A page that cannot hold the log (wasm out of memory, a worker crash) fails
+// the run with what it reported instead of waiting for the timeout.
+let failed = null;
+const failure = new Promise((_, reject) => {
+  failed = reject;
+});
+page.on('pageerror', (e) => failed(e));
+page.on('crash', () => failed(new Error('page crashed')));
 const t0 = Date.now();
-await page.goto(url);
-await page.waitForFunction(() => window.__gource && window.__gource.status().commits_loaded > 0, null, { timeout: 900_000, polling: 5 });
-const tFirst = Date.now() - t0;
-await page.waitForFunction(() => window.__gource.status().seekable, null, { timeout: 600_000, polling: 20 });
-const tAll = Date.now() - t0;
+let tFirst;
+let tAll;
+try {
+  await page.goto(url);
+  await Promise.race([
+    failure,
+    page.waitForFunction(() => window.__gource && window.__gource.status().commits_loaded > 0, null, { timeout: 900_000, polling: 5 }),
+  ]);
+  tFirst = Date.now() - t0;
+  await Promise.race([failure, page.waitForFunction(() => window.__gource.status().seekable, null, { timeout: 900_000, polling: 20 })]);
+  tAll = Date.now() - t0;
+} catch (e) {
+  result.error = String(e);
+  result.load = { first_frame_ms: tFirst ?? null, failed_after_ms: Date.now() - t0 };
+  result.console_errors = consoleErrors;
+  try {
+    result.load.wasm_memory_bytes = await page.evaluate(() => (window.__gource?.app?.memory_bytes ? window.__gource.app.memory_bytes() : null));
+  } catch {
+    // the page is gone
+  }
+  console.log(`load failed after ${result.load.failed_after_ms} ms: ${result.error}`);
+  if (consoleErrors.length) console.log(`console errors: ${consoleErrors.slice(0, 5).join(' | ')}`);
+  if (args.json) writeFileSync(args.json, JSON.stringify(result, null, 2));
+  await browser.close();
+  process.exit(1);
+}
 const info = await page.evaluate(() => {
   const gl = document.querySelector('canvas.gource-canvas').getContext('webgl2');
   const ext = gl.getExtension('WEBGL_debug_renderer_info');
@@ -230,6 +269,7 @@ if (args.mode === 'fixed') {
     { frames: args.frames, finish: args.finish },
   );
   const frame = r.sim.map((v, i) => v + r.build[i] + r.gpu[i]);
+  const tail = (v) => summary(v.slice(v.length - args.tail));
   // Glyph atlas uploads are whole textures (1024² or 2048² RGBA): a frame
   // uploading at least 4 MiB more than the frame before carried one.
   const atlasFrames = r.uploads.filter((v, i) => i > 0 && v - r.uploads[i - 1] >= 4 * 1024 * 1024 - 65536).length;
@@ -241,6 +281,9 @@ if (args.mode === 'fixed') {
     build: summary(r.build),
     gpu_submit: summary(r.gpu),
     frame: summary(frame),
+    tail: args.tail > 0
+      ? { frames: args.tail, sim: tail(r.sim), build: tail(r.build), gpu_submit: tail(r.gpu), frame: tail(frame), step_call: tail(r.call), gpu_wait: tail(r.finish) }
+      : { frames: 0 },
     step_call: summary(r.call),
     gpu_wait: summary(r.finish),
     atlas_upload_frames: atlasFrames,
@@ -259,6 +302,11 @@ if (args.mode === 'fixed') {
   console.log(fmt('frame', result.fixed.frame));
   console.log(fmt('step() call', result.fixed.step_call));
   if (args.finish) console.log(fmt('gpu wait', result.fixed.gpu_wait));
+  if (args.tail > 0) {
+    console.log(`last ${args.tail} ticks`);
+    for (const k of ['sim', 'build', 'gpu_submit', 'frame', 'step_call']) console.log(fmt(k.replace('_', ' '), result.fixed.tail[k]));
+    if (args.finish) console.log(fmt('gpu wait', result.fixed.tail.gpu_wait));
+  }
   console.log(`last        time ${r.end.time}, ${r.end.commits_played} commits; ${r.end.files} files, ${r.end.users} users, ${r.end.dirs} dirs`);
   console.log(`peak        ${JSON.stringify(r.peak)}`);
   console.log(`uploads     mean ${(result.fixed.uploaded_bytes.mean / 1048576).toFixed(2)} MiB/frame, ${atlasFrames} frames with a glyph atlas upload`);

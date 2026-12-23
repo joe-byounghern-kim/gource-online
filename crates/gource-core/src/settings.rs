@@ -150,6 +150,10 @@ pub struct Settings {
     pub pull_request_style: PullRequestStyle,
     /// Repository-wide flow summary, only with complete lifecycle coverage.
     pub pr_flow_hud: bool,
+    /// Port-only `repo-areas` (viewer#232): every top-level directory is its
+    /// own tree in its own grid cell, pinned there and pushed by nothing
+    /// outside it. Off by default, which keeps Gource's single layout.
+    pub repo_areas: bool,
     pub disable_auto_rotate: bool,
     pub disable_input: bool,
 
@@ -381,6 +385,7 @@ impl Default for Settings {
             pull_request_mode: PullRequestMode::Basic,
             pull_request_style: PullRequestStyle::DimHighlight,
             pr_flow_hud: false,
+            repo_areas: false,
             ai_filter: AiFilter::All,
             agent_key: false,
             decor_motion: true,

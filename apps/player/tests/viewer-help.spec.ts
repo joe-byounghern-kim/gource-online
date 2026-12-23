@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// The viewer's help (cloud #332) on the placeholder engine: the "?" button opens one page of cards, one per feature,
-// each with the toolbar's icon; the dialog keeps focus, closes on Esc, its button or a click outside, and gives focus
-// back. Record's card shows only where Record is offered.
+// The viewer's help (cloud #332) on the placeholder engine: the "?" button in the settings panel's head opens one page
+// of cards, one per feature, each with the toolbar's icon; the dialog keeps focus, closes on Esc, its button or a click
+// outside, and gives focus back. Record's card shows only where Record is offered. The toolbar keeps what a beginner
+// uses: Copy link, Record and Settings.
 
 import { expect, test, type Page } from '@playwright/test';
 import { HELD_LOG_PORT } from '../playwright.config';
@@ -20,9 +21,16 @@ async function openViewer(page: Page) {
 
 const cards = (page: Page) => page.getByRole('dialog', { name: 'How the viewer works' }).locator('.help-card');
 
+/** The help's button, in the settings panel's head: the panel opens first. */
+async function helpButton(page: Page) {
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await expect(page.locator('#control-panel')).toHaveClass(/is-open/);
+  return page.getByRole('button', { name: 'Help' });
+}
+
 test('the help button opens one page of cards with the toolbar\'s icons; Esc closes it and gives focus back', async ({ page }) => {
   await openViewer(page);
-  const button = page.getByRole('button', { name: 'Help' });
+  const button = await helpButton(page);
   await expect(button).toHaveAttribute('aria-haspopup', 'dialog');
   await button.click();
   const dialog = page.getByRole('dialog', { name: 'How the viewer works' });
@@ -35,14 +43,14 @@ test('the help button opens one page of cards with the toolbar\'s icons; Esc clo
   await expect(cards(page).locator('.help-name')).toHaveText([
     'Play and pause', 'Seek', 'Speed',
     'Touch', 'Mouse', 'Keyboard',
-    'Copy link', 'Record', 'Performance', 'Settings and styles',
+    'Copy link', 'Record', 'Settings and styles',
   ]);
   for (const c of await cards(page).all()) {
     await expect(c.locator('svg.icon')).toHaveCount(1);
     await expect(c.locator('p')).toHaveCount(1);
   }
   // The same icons as the toolbar's buttons.
-  for (const [name, card] of [['Copy link to this view', 'Copy link'], ['Settings', 'Settings and styles'], ['Toggle performance overlay', 'Performance']] as const) {
+  for (const [name, card] of [['Copy link to this view', 'Copy link'], ['Settings', 'Settings and styles']] as const) {
     // (The toolbar is behind the modal dialog, out of the accessibility tree.)
     const toolbar = await page.locator(`.viewer-tools [aria-label="${name}"] svg`).innerHTML();
     expect(await cards(page).filter({ hasText: card }).locator('svg').innerHTML(), card).toBe(toolbar);
@@ -70,7 +78,7 @@ test('no key reaches the page behind the help: Alt+R opens no recording under it
   await page.route(LOG, (route) => route.fulfill({ status: 200, contentType: 'text/plain', headers: { 'access-control-allow-origin': '*' }, body: SMALL_LOG }));
   await page.goto(playing(LOG, {}, 'mock=1&mock-record=1'));
   await expect(page.locator('.record-btn')).toHaveAttribute('aria-disabled', 'false', { timeout: 15_000 });
-  await page.getByRole('button', { name: 'Help' }).click();
+  await (await helpButton(page)).click();
   const dialog = page.getByRole('dialog', { name: 'How the viewer works' });
   await expect(dialog).toBeFocused();
   await page.keyboard.press('Alt+KeyR');
@@ -88,21 +96,18 @@ test('a log from this computer has no Copy link, and so no card for it', async (
   await page.goto(playing('/same-help.log'));
   await expect(page.locator('[data-screen="viewer"]')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Copy link to this view' })).toBeHidden();
-  await page.getByRole('button', { name: 'Help' }).click();
+  await (await helpButton(page)).click();
   await expect(cards(page).locator('.help-name')).not.toContainText(['Copy link']);
   await expect(cards(page).filter({ hasText: 'Copy link' })).toHaveCount(0);
 });
 
-test('the close button and a click outside close it; opening it closes the settings panel', async ({ page }) => {
+test('the close button and a click outside close it; the settings panel stays open behind it', async ({ page }) => {
   await openViewer(page);
-  await page.getByRole('button', { name: 'Settings', exact: true }).click();
-  await expect(page.locator('#control-panel')).toHaveClass(/is-open/);
-  const button = page.getByRole('button', { name: 'Help' });
+  const button = await helpButton(page);
   await button.click();
   const dialog = page.getByRole('dialog', { name: 'How the viewer works' });
   await expect(dialog).toBeVisible();
-  await expect(page.locator('#control-panel')).not.toHaveClass(/is-open/);
-  await expect(page.locator('.viewer-tools [aria-label="Settings"]')).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.locator('#control-panel')).toHaveClass(/is-open/);
   await dialog.getByRole('button', { name: 'Close' }).click();
   await expect(dialog).toBeHidden();
   await expect(button).toBeFocused();
@@ -124,10 +129,10 @@ test('the close button and a click outside close it; opening it closes the setti
   await expect(dialog).toBeVisible();
 });
 
-test('at 320 px with a mouse, all five toolbar buttons fit beside the title bar', async ({ page }) => {
+test('at 320 px with a mouse, the three toolbar buttons fit beside the title bar', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 568 });
   await openViewer(page);
-  await expect(page.locator('.viewer-tools .icon-btn:visible')).toHaveCount(5);
+  await expect(page.locator('.viewer-tools .icon-btn:visible')).toHaveCount(3);
   const title = (await page.locator('.viewer-title').boundingBox())!;
   const tools = (await page.locator('.viewer-tools').boundingBox())!;
   expect(title.x).toBeGreaterThanOrEqual(0);
@@ -146,12 +151,13 @@ test.describe('on a phone', () => {
     const tools = (await page.locator('.viewer-tools').boundingBox())!;
     expect(title.x + title.width).toBeLessThanOrEqual(tools.x);
     expect(tools.x + tools.width).toBeLessThanOrEqual(320);
+    await page.getByRole('button', { name: 'Settings', exact: true }).tap();
     await page.getByRole('button', { name: 'Help' }).tap();
     const dialog = page.getByRole('dialog', { name: 'How the viewer works' });
     await expect(dialog).toBeVisible();
     await expect(cards(page).filter({ hasText: 'Record' })).toHaveCount(0);
     await expect(dialog.getByRole('heading', { name: 'Recording' })).toHaveCount(0);
-    await expect(cards(page)).toHaveCount(9);
+    await expect(cards(page)).toHaveCount(8);
     // Inside the window, its content scrolling.
     const box = (await dialog.boundingBox())!;
     expect(box.x).toBeGreaterThanOrEqual(0);

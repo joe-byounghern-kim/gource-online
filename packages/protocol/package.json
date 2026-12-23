@@ -1,6 +1,6 @@
 {
   "name": "@gource-online/protocol",
-  "version": "0.2.0-beta.12",
+  "version": "0.2.0-beta.13",
   "description": "The shared contract of Gource Online: repository URL rules, the clone service API types, feature ids and Gource's git log command",
   "license": "MIT",
   "type": "module",
@@ -22,7 +22,7 @@
     "test": "playwright test -c playwright.config.ts"
   },
   "devDependencies": {
-    "@playwright/test": "^1.65.2",
+    "@playwright/test": "^1.66.0",
     "@types/node": "^26.6.11",
     "typescript": "^7.0.2"
   }

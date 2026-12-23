@@ -274,7 +274,7 @@ name, and the engine draws every valid one. A page that shows a look as a person
 2. **Then add only specs it verified**, either in the log with `logLineWithAvatar(line, spec)` or,
    preferably, beside it (§8), keyed by the name the final log writes. Specs beside the log keep the log
    the same whatever avatars are shown.
-3. **Never on an anonymised label**, and only for a name whose every commit resolves to the same
+3. **Never on a pseudonymous label**, and only for a name whose every commit resolves to the same
    verified account (a repository's `.mailmap` can map a name onto someone else).
 
 Build each spec with `validateAvatarSpec` / `formatAvatarSpec` and keep the canonical text. Which parts

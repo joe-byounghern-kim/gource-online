@@ -22,10 +22,15 @@
 //! Custom avatars ([`crate::avatar`]) are a table beside the commits: the
 //! first valid [`AvatarSpec`] per user name, for at most [`MAX_AVATARS`]
 //! names, in first-seen order.
+//!
+//! Uncertain author names ([`crate::names`]) get their numbered label as they
+//! are appended: commit authors, then PR owners and requested reviewers, in
+//! log order. [`EventLog::display_name`] is how a person's name is drawn.
 
 use std::collections::HashMap;
 
 use crate::avatar::{AvatarSpec, MAX_AVATARS};
+use crate::names::{DisplayName, NameLabel, uncertain_kind};
 
 /// Unix timestamp in seconds (Gource's `time_t`).
 pub type Timestamp = i64;
@@ -423,6 +428,11 @@ pub struct EventLog {
     /// Custom avatars a host supplies beside the log, by user name: they
     /// win over the log's own ([`EventLog::set_supplied_avatar`]).
     supplied_avatars: HashMap<Box<str>, AvatarSpec>,
+    /// Every person name seen so far (first id of the string), with its label
+    /// when the name is uncertain ([`crate::names`]).
+    people: HashMap<StrId, Option<NameLabel>>,
+    /// Labels given so far, per [`crate::names::UncertainKind`].
+    label_counts: [u32; 2],
     total_bytes: u64,
     complete: bool,
 }
@@ -444,6 +454,8 @@ impl Default for EventLog {
             avatars: Vec::new(),
             avatar_lookup: HashMap::new(),
             supplied_avatars: HashMap::new(),
+            people: HashMap::new(),
+            label_counts: [0; 2],
             total_bytes: 0,
             complete: false,
         }
@@ -489,6 +501,47 @@ impl EventLog {
 
     pub fn lookup(&self, s: &str) -> Option<StrId> {
         self.lookup.get(s).copied()
+    }
+
+    /// First id of the string `id` names (a mirrored table may repeat one).
+    fn canonical(&self, id: StrId) -> StrId {
+        self.lookup(self.str(id)).unwrap_or(id)
+    }
+
+    /// Give the person name `id` its label when it is uncertain and new.
+    fn note_person(&mut self, id: StrId) {
+        // Most ids are already canonical and known: skip hashing the name.
+        if self.people.contains_key(&id) {
+            return;
+        }
+        let id = self.canonical(id);
+        if self.people.contains_key(&id) {
+            return;
+        }
+        let label = uncertain_kind(self.str(id)).map(|kind| {
+            let count = &mut self.label_counts[kind.index()];
+            *count = count.saturating_add(1);
+            NameLabel {
+                kind,
+                number: *count,
+            }
+        });
+        self.people.insert(id, label);
+    }
+
+    /// How the person name `id` is drawn: its numbered label when the name is
+    /// uncertain ([`crate::names`]), else as written. The label belongs to
+    /// the name once it appears as a commit author, PR owner or requested
+    /// reviewer.
+    pub fn display_name(&self, id: StrId) -> DisplayName<'_> {
+        let label = match self.people.get(&id) {
+            Some(label) => *label,
+            None => self.people.get(&self.canonical(id)).copied().flatten(),
+        };
+        match label {
+            Some(label) => DisplayName::Label(label),
+            None => DisplayName::Written(self.str(id)),
+        }
     }
 
     /// Id of the set holding exactly `entries` (in this order), adding it
@@ -670,6 +723,7 @@ impl EventLog {
         } else {
             AttrSetId::NONE
         };
+        self.note_person(user);
         self.commits.push(CommitRecord {
             timestamp,
             user,
@@ -826,6 +880,10 @@ impl EventLog {
                 let path = changes[record.change_index as usize].path;
                 let path = self.lookup(self.str(path)).unwrap_or(path);
                 let owner = self.lookup(self.str(p.owner)).unwrap_or(p.owner);
+                self.note_person(owner);
+                if let Some(target) = p.target {
+                    self.note_person(target);
+                }
                 self.pr_nodes
                     .entry(path)
                     .or_insert((p.number, owner, p.created));
@@ -975,6 +1033,130 @@ mod tests {
         assert_eq!(log.index_at_fraction(1.0), 2);
         assert_eq!(log.commit(1).changes[0].kind, ChangeKind::Modify);
         assert_eq!(ChangeKind::from_action("X"), ChangeKind::Modify);
+    }
+
+    const HEX: &str = "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb";
+
+    #[test]
+    fn uncertain_names_are_numbered_in_log_order() {
+        let mut log = EventLog::new();
+        let p = log.intern("/a");
+        let names = [
+            "acme/app".to_string(),
+            format!("contributor-{}", HEX.replace('c', "1")),
+            format!("unknown-commit-author-{HEX}"),
+            format!("contributor-{HEX}"),
+            HEX[..40].to_string(),
+        ];
+        let ids: Vec<StrId> = names.iter().map(|n| log.intern(n)).collect();
+        // Interning order is not log order: the last name appears first.
+        for (t, &i) in [3usize, 0, 1, 3, 2, 4, 1].iter().enumerate() {
+            log.push_commit(t as i64, ids[i], change(p), 0);
+        }
+        // An empty commit is dropped and names nobody.
+        let late = log.intern(&format!("contributor-{}", HEX.replace('a', "0")));
+        log.push_commit(9, late, std::iter::empty(), 0);
+        let shown: Vec<String> = ids
+            .iter()
+            .map(|&id| log.display_name(id).to_string())
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                "acme/app",
+                "Contributor #2",
+                "Unknown user #1",
+                "Contributor #1",
+                "Unknown user #2"
+            ]
+        );
+        assert_eq!(
+            log.display_name(late),
+            crate::names::DisplayName::Written(log.str(late))
+        );
+
+        // Rebuilding the same log gives the same labels; clearing starts again.
+        let mut again = EventLog::new();
+        let p = again.intern("/a");
+        for (t, &i) in [3usize, 0, 1, 3, 2, 4, 1].iter().enumerate() {
+            let id = again.intern(&names[i]);
+            again.push_commit(t as i64, id, change(p), 0);
+        }
+        let id = again.lookup(&names[1]).unwrap();
+        assert_eq!(again.display_name(id).to_string(), "Contributor #2");
+        again.clear();
+        let id = again.intern(&names[1]);
+        let p = again.intern("/a");
+        again.push_commit(0, id, change(p), 0);
+        assert_eq!(again.display_name(id).to_string(), "Contributor #1");
+    }
+
+    #[test]
+    fn mirrored_duplicate_strings_share_a_label() {
+        let mut log = EventLog::new();
+        let name = format!("contributor-{HEX}");
+        let first = log.push_string(&name);
+        let second = log.push_string(&name);
+        let p = log.intern("/a");
+        log.push_commit(1, second, change(p), 0);
+        log.push_commit(2, first, change(p), 0);
+        assert_eq!(log.display_name(first).to_string(), "Contributor #1");
+        assert_eq!(log.display_name(second).to_string(), "Contributor #1");
+    }
+
+    #[test]
+    fn pr_owners_and_targets_get_labels() {
+        let mut log = EventLog::new();
+        let actor = log.intern(&format!("unknown-author-{HEX}"));
+        let owner = log.intern(&format!("unknown-owner-{HEX}"));
+        let target = log.intern(&format!("contributor-{HEX}"));
+        let node = log.intern("/repo/pr-1");
+        let opened = [FileChange {
+            path: node,
+            kind: ChangeKind::Add,
+            colour: None,
+            event: ChangeEvent::PrOpened,
+        }];
+        let lifecycle = |target, initial| PrLifecycle {
+            number: 1,
+            owner,
+            target,
+            created: 10,
+            state: PrState::Open,
+            initial,
+        };
+        let record = |payload| {
+            [PrChangeRecord {
+                change_index: 0,
+                payload,
+            }]
+        };
+        log.push_commit_attr_pr(
+            10,
+            actor,
+            &opened,
+            0,
+            AttrSetId::NONE,
+            &record(PrPayload::Lifecycle(lifecycle(None, true))),
+        )
+        .unwrap();
+        let requested = [FileChange {
+            event: ChangeEvent::PrReviewRequested,
+            kind: ChangeKind::Modify,
+            ..opened[0]
+        }];
+        log.push_commit_attr_pr(
+            20,
+            actor,
+            &requested,
+            10,
+            AttrSetId::NONE,
+            &record(PrPayload::Lifecycle(lifecycle(Some(target), false))),
+        )
+        .unwrap();
+        assert_eq!(log.display_name(actor).to_string(), "Unknown user #1");
+        assert_eq!(log.display_name(owner).to_string(), "Unknown user #2");
+        assert_eq!(log.display_name(target).to_string(), "Contributor #1");
     }
 
     #[test]

@@ -93,6 +93,11 @@ impl Simulation {
             .map_or(timeline.length(), |p| p.at);
         let wanted = self.files_at(log, next, seconds);
         self.show_files(log, &wanted);
+        // repo-areas: drop the cells of areas whose nodes are gone; the
+        // rest stay until the next layout (a paused seek that changes no
+        // file runs none)
+        let dirs = &self.tree.dirs;
+        self.tree.areas.slots.retain(|slot| dirs.contains(slot.dir));
     }
 
     /// The commits a run plays and when. Kept until something it depends on
@@ -189,6 +194,11 @@ impl Simulation {
 
         let wanted = self.files_at(log, next, seconds);
         self.show_files(log, &wanted);
+        // repo-areas: drop the cells of areas whose nodes are gone; the
+        // rest stay until the next layout (a paused seek that changes no
+        // file runs none)
+        let dirs = &self.tree.dirs;
+        self.tree.areas.slots.retain(|slot| dirs.contains(slot.dir));
 
         self.reset_played();
         self.count_prefix(log);
@@ -227,6 +237,11 @@ impl Simulation {
         let mut paths = vec![PathState::default(); log.string_count()];
         let mut order: Vec<StrId> = Vec::new();
         let mut alive = 0;
+        // repo-areas: the areas in the order playback gives them
+        let areas = self
+            .settings
+            .repo_areas
+            .then(|| self.area_order_prefix(log, self.cursor));
 
         for (p, play) in plays.iter().enumerate() {
             let index = play.commit as usize;
@@ -293,6 +308,9 @@ impl Simulation {
             })
             .collect();
         self.timeline = timeline;
+        if let Some(areas) = areas {
+            self.tree.areas.replace_order(areas);
+        }
         wanted
     }
 
@@ -366,6 +384,30 @@ impl Simulation {
             let dirs_gone = (dirs_before + dirs_new).saturating_sub(dirs);
             let share = ((dirs_new + dirs_gone) as f32 / dirs as f32).min(1.0);
             self.settle_ticks = (SETTLE_TICKS + SETTLE_TICKS_NEW * share) as u32;
+        }
+        if self.file_cap > 0 {
+            self.reseed_file_cap(log, wanted);
+        }
+    }
+
+    /// The display cap's order after a seek (`sim/live.rs`): the files now
+    /// shown, least recently changed first, so the next frames trim the
+    /// oldest down to the cap and new files keep their place.
+    fn reseed_file_cap(&mut self, log: &EventLog, wanted: &[Wanted]) {
+        let mut order: Vec<(f32, FileId)> = wanted
+            .iter()
+            .filter_map(|w| {
+                self.tree
+                    .find_file(log.str(w.change.path))
+                    .map(|id| (w.idle, id))
+            })
+            .collect();
+        // Most idle first; a stable sort keeps the history's order on ties.
+        order.sort_by(|a, b| b.0.total_cmp(&a.0));
+        self.cap_queue.clear();
+        self.cap_touches.clear();
+        for (_, id) in order {
+            self.cap_touch(id);
         }
     }
 

@@ -9,9 +9,11 @@ import { writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { SOURCE, UsageError, parseOptions, usage, version } from './args.js';
+import { UsageError, parseOptions, usage, version } from './args.js';
 import { GitError, findRepository, readHistory } from './git.js';
-import { isRemoteShell, openBrowser } from './open.js';
+import { freeDownload, saveFlag, wouldReplace } from './file.js';
+import { defaultLabel, readPack, writeUpload } from './pack.js';
+import { isRemoteShell, openBrowser, showFile } from './open.js';
 import { count, failure, reporter, size } from './report.js';
 import { shown } from './style.js';
 import { startServer } from './server.js';
@@ -23,8 +25,10 @@ import { startServer } from './server.js';
  * @property {NodeJS.WriteStream | import('./report.js').Stream} out
  * @property {NodeJS.WriteStream | import('./report.js').Stream} err
  * @property {NodeJS.Platform} platform
+ * @property {string} [home]              whose Downloads takes a packed file (default: the user's)
  * @property {string} dist                 the bundled player (apps/player/dist)
  * @property {(url: string, root: string) => Promise<boolean>} open
+ * @property {(file: string, root: string) => Promise<boolean>} [show]  shows a saved file in Finder
  * @property {typeof readHistory} read
  * @property {() => Promise<Stop> & { echoed?(): Promise<void> }} stopped starts listening for Ctrl+C; resolves with the
  *   signal when the user stops the command. `echoed()` resolves once a repeat of that signal would no longer be an echo.
@@ -135,7 +139,21 @@ export function privacyNotice(saving) {
     saving
       ? '  - Saves the log to the file you named. Nothing is uploaded.'
       : '  - Shows the log in your browser from 127.0.0.1. Nothing is uploaded.',
-    `  - Inspect the code: ${SOURCE}`,
+  ];
+}
+
+/**
+ * What `pack` reads and writes, printed before reading the histories. Every line is true of the code (README.md,
+ * "Pack for upload"; test/readme.test.js checks it).
+ * @returns {string[]}
+ */
+export function packNotice() {
+  return [
+    'Your history stays on this computer.',
+    '  - Git reads commit metadata and may use configuration and .mailmap.',
+    '  - The file keeps author names, times, actions, file paths and AI co-author marks.',
+    '  - It leaves out emails, subjects, commit hashes and source file contents.',
+    '  - Writes one file on this computer. Nothing is uploaded.',
   ];
 }
 
@@ -171,6 +189,14 @@ export async function main(argv, overrides = {}) {
   /** @type {Stop | null} */
   let signal = null;
   void stopped.then((heard) => (signal = heard));
+  if (options.action === 'pack') {
+    return pack(options, io, report, fail, stopped, () => signal);
+  }
+  const output = options.output === null ? null : resolve(io.cwd, options.output);
+  if (output !== null && !options.force && wouldReplace(output)) {
+    fail(replaces(output));
+    return 1;
+  }
   let repo;
   let history;
   /** @type {import('./report.js').Reading | null} */
@@ -203,11 +229,16 @@ export async function main(argv, overrides = {}) {
     return 1;
   }
 
-  if (options.output) {
-    const file = resolve(io.cwd, options.output);
+  if (output !== null) {
+    const file = output;
     try {
-      await writeFile(file, history.chunks);
+      await writeFile(file, history.chunks, { flag: saveFlag(file, options.force) });
     } catch (err) {
+      // Made while the history was read: it stays as it is too.
+      if (/** @type {NodeJS.ErrnoException} */ (err).code === 'EEXIST') {
+        fail(replaces(file));
+        return 1;
+      }
       fail(`could not save the history to ${shown(file)}.\n  ${shown(err instanceof Error ? err.message : String(err))}`);
       return 1;
     }
@@ -248,8 +279,134 @@ export async function main(argv, overrides = {}) {
   return 0;
 }
 
-/** The hosted site, as one plain line in the terminal. */
-export const HOSTED = 'Public repositories and sign-in features: https://gource.online';
+/** @param {string} file */
+const replaces = (file) => `${shown(file)} already exists.\nChoose another name with --output, or add --force to replace it.`;
+
+/**
+ * `gource-online pack`: reads each repository, then writes one upload file.
+ * @param {import('./args.js').Options} options
+ * @param {Io} io
+ * @param {import('./report.js').Report} report
+ * @param {(message: string) => void} fail
+ * @param {Promise<Stop>} stopped
+ * @param {() => Stop | null} heard  the signal that stopped the command, if one did
+ * @returns {Promise<number>}
+ */
+async function pack(options, io, report, fail, stopped, heard) {
+  const paths = options.repositories?.length ? options.repositories : ['.'];
+  const chosen = options.output === null ? null : resolve(io.cwd, options.output);
+  if (chosen !== null && !options.force && wouldReplace(chosen)) {
+    fail(replaces(chosen));
+    return 1;
+  }
+  const given = options.labels ?? [];
+  /** @type {{ root: string, label: string, tool: ReturnType<typeof findRepository>['tool'] }[]} */
+  const repos = [];
+  try {
+    for (const [i, path] of paths.entries()) {
+      const repo = findRepository(resolve(io.cwd, path));
+      const twice = repos.find((r) => r.root === repo.root);
+      if (twice) {
+        fail(`${shown(repo.root)} is listed twice.\nPass each repository once.`);
+        return 2;
+      }
+      const label = given[i] ?? defaultLabel(repo.root);
+      const clash = repos.find((r) => r.label.toLowerCase() === label.toLowerCase());
+      if (clash) {
+        fail(`${shown(clash.root)} and ${shown(repo.root)} would both be labelled ${label}.\nGive each a different --label, one for each repository in order.`);
+        return 2;
+      }
+      repos.push({ root: repo.root, label, tool: repo.tool });
+    }
+  } catch (err) {
+    if (!(err instanceof GitError)) throw err;
+    if (err.code === 'stopped') {
+      io.interrupted(heard() ?? (err.signal === 'SIGTERM' ? 'SIGTERM' : 'SIGINT'));
+      return INTERRUPTED;
+    }
+    fail(err.message);
+    return 1;
+  }
+
+  report.intro(version());
+  report.privacy(packNotice());
+  /** @type {import('./pack.js').Packed[]} */
+  const packed = [];
+  /** @type {import('./report.js').Reading | null} */
+  let reading = null;
+  try {
+    for (const repo of repos) {
+      reading = report.reading(repo.root);
+      const stop = new AbortController();
+      const read = readPack(repo.root, repo.label, reading.progress, stop.signal, repo.tool);
+      const first = await Promise.race([read, stopped.then(() => null)]);
+      if (first === null) {
+        stop.abort();
+        read.catch(() => {});
+        throw new GitError('stopped', '');
+      }
+      packed.push(first);
+      reading.done(`${first.headers === 1 ? '1 commit' : `${count(first.headers)} commits`}, ${count(first.lines)} ${first.lines === 1 ? 'line' : 'lines'} under /${first.label}/`);
+      reading = null;
+    }
+  } catch (err) {
+    reading?.failed();
+    if (!(err instanceof GitError)) throw err;
+    if (err.code === 'stopped') {
+      report.stopped();
+      io.interrupted(heard() ?? (err.signal === 'SIGTERM' ? 'SIGTERM' : 'SIGINT'));
+      return INTERRUPTED;
+    }
+    fail(err.message);
+    return 1;
+  }
+
+  if (packed.every((p) => p.lines === 0)) {
+    fail(`There is nothing to pack: the ${packed.length === 1 ? 'repository has' : 'repositories have'} no file changes.\nNo file was written.`);
+    return 1;
+  }
+  let file;
+  try {
+    file = chosen ?? freeDownload(repos.length === 1 ? repos[0].label : `${repos[0].label} and ${repos.length - 1} more`, io.home);
+  } catch (err) {
+    fail(`could not use your Downloads folder.\n  ${shown(err instanceof Error ? err.message : String(err))}\nName the file with --output.`);
+    return 1;
+  }
+  let written;
+  const stop = new AbortController();
+  void stopped.then(() => stop.abort());
+  try {
+    written = await writeUpload(file, packed, { anonymize: options.anonymize, force: options.force }, stop.signal);
+  } catch (err) {
+    if (err instanceof GitError && err.code === 'stopped') {
+      report.stopped();
+      io.interrupted(heard() ?? 'SIGINT');
+      return INTERRUPTED;
+    }
+    if (/** @type {NodeJS.ErrnoException} */ (err).code === 'EEXIST') {
+      fail(replaces(file));
+      return 1;
+    }
+    fail(`could not write the upload file ${shown(file)}.\n  ${shown(err instanceof Error ? err.message : String(err))}`);
+    return 1;
+  }
+  report.packed({
+    file,
+    bytes: written.bytes,
+    lines: written.lines,
+    labels: packed.map((p) => ({ label: p.label, lines: p.lines })),
+    authors: written.authors,
+    renamed: written.renamed,
+    anonymized: Boolean(options.anonymize),
+    omitted: packed.reduce((n, p) => n + p.omitted, 0),
+  });
+  // Someone at a Mac who let the command choose the place sees the file there, ready to drag. A script does not.
+  if (chosen === null && io.platform === 'darwin' && io.out.isTTY && !isRemoteShell(io.env)) await (io.show ?? showFile)(file, repos[0].root);
+  return 0;
+}
+
+/** The hosted site, alone on its line in the terminal. */
+export const HOSTED = 'https://gource.online';
 
 /**
  * `456 commits, 204.0 KB, 2024-03-01 to 2026-11-17`: how much was read, and

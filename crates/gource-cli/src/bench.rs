@@ -5,11 +5,11 @@
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::hint::black_box;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use gource_core::events::EventLog;
-use gource_core::sim::Simulation;
+use gource_core::sim::{Simulation, SleepStats};
 use gource_core::view::SceneView;
 use gource_render::{Frame, FrameBuilder, MonospaceGlyphs};
 
@@ -41,7 +41,19 @@ OPTIONS:
         --seed <N>      colour hash seed (Gource's --hash-seed)        [default: 31]
         --width <W>     viewport width in pixels, 1 to 16384           [default: 1280]
         --height <H>    viewport height in pixels, 1 to 16384          [default: 720]
+        --tail <N>      also summarise the last N frames on their own  [default: 0]
+                        (the settled end of a run), at most --frames
         --json          print one JSON document instead of the table
+        --dump-scene <PATH>
+                        after the last frame, write its drawn directories
+                        and files to PATH (scripts/perf/gpu-budget/)
+        --sleep-shadow  run the file-sleeping shadow (#234): count the
+                        file logic calls a sleeping engine would skip and
+                        every prediction that failed; the run is unchanged
+        --sleep         file sleeping on (#234), the default: settled files
+                        skip their logic; the run is unchanged
+        --no-sleep      file sleeping off: every file runs its logic (the
+                        reference path)
     -h, --help          print this help
 
 The whole log is loaded first, then every frame runs, each timed on its own
@@ -54,7 +66,8 @@ with a monotonic clock:
 
 For each phase the report gives the total, mean, median (p50), 95th
 percentile (p95) and maximum in milliseconds; percentiles are nearest-rank,
-so they are measured values. It ends with the entity counts of the last
+so they are measured values. With --tail the same summary follows for the
+last N frames only. It ends with the entity counts of the last
 frame (simulation, scene view, built frame) and the FNV-1a hash of the last
 scene view, the value `simulate` prints for the same frame, and the peak
 entity counts over the run. Warm-up frames are included. Build with --release for numbers that mean anything.
@@ -62,11 +75,20 @@ entity counts over the run. Warm-up frames are included. Build with --release fo
 
 const FRAMES: OptionSpec = OptionSpec::value("--frames");
 const JSON: OptionSpec = OptionSpec::switch("--json");
+const TAIL: OptionSpec = OptionSpec::value("--tail");
 const GOURCE_OPTIONS: OptionSpec = OptionSpec::value("--options");
+const DUMP_SCENE: OptionSpec = OptionSpec::value("--dump-scene");
+const SLEEP_SHADOW: OptionSpec = OptionSpec::switch("--sleep-shadow");
+const SLEEP: OptionSpec = OptionSpec::switch("--sleep");
 const OPTIONS: &[OptionSpec] = &[
     FRAMES,
     JSON,
+    TAIL,
     GOURCE_OPTIONS,
+    DUMP_SCENE,
+    SLEEP_SHADOW,
+    SLEEP,
+    run::NO_SLEEP,
     run::DT,
     run::SEED,
     run::WIDTH,
@@ -86,6 +108,7 @@ pub fn run(args: Vec<OsString>) -> Result<(), CliError> {
     let frames = args
         .uint("--frames", 1..=MAX_FRAMES)?
         .unwrap_or(DEFAULT_FRAMES);
+    let tail = args.uint("--tail", 0..=frames)?.unwrap_or(0);
     let options = RunOptions::from_args(&args)?;
     let json = args.switch("--json");
     let gource_options = parse_gource_options(args.value("--options").unwrap_or(""))?;
@@ -101,7 +124,25 @@ pub fn run(args: Vec<OsString>) -> Result<(), CliError> {
         })?;
     }
     sim.restart(&loaded.log);
-    let report = measure(path, &loaded, sim, &options, frames);
+    let modes = ["--sleep", "--no-sleep", "--sleep-shadow"];
+    if modes.iter().filter(|m| args.switch(m)).count() > 1 {
+        return Err(CliError::usage(
+            COMMAND,
+            "--sleep, --no-sleep and --sleep-shadow cannot be combined".to_string(),
+        ));
+    }
+    // counting starts here, after the options' restart
+    if args.switch("--no-sleep") {
+        sim.disable_file_sleep();
+    } else if args.switch("--sleep-shadow") {
+        sim.enable_sleep_shadow();
+    } else {
+        sim.enable_file_sleep();
+    }
+    let sleep_skip = sim.file_sleep_skips();
+    let dump = args.value("--dump-scene").map(PathBuf::from);
+    let mut report = measure(path, &loaded, sim, &options, frames, tail, dump.as_deref())?;
+    report.sleep_skip = sleep_skip;
     let text = if json {
         report.to_json().to_pretty_string()
     } else {
@@ -170,6 +211,9 @@ struct Report {
     extract_view: Summary,
     build: Summary,
     frame: Summary,
+    /// The same phases over the last `tail_frames` frames (0: not asked).
+    tail_frames: u32,
+    tail: [Summary; 4],
 
     time: i64,
     commits_processed: usize,
@@ -190,6 +234,13 @@ struct Report {
 
     hash: u64,
     peaks: Peaks,
+    /// File sleeping's counts, unless `--no-sleep`: the whole run, and the
+    /// last `tail_frames`.
+    sleep: Option<SleepStats>,
+    sleep_tail: Option<SleepStats>,
+    /// Skip mode (the default): the counts are of skipped calls; nothing is
+    /// checked. Otherwise `--sleep-shadow`, which checks its predictions.
+    sleep_skip: bool,
 }
 
 fn millis(d: Duration) -> f64 {
@@ -202,7 +253,9 @@ fn measure(
     mut sim: Simulation,
     options: &RunOptions,
     frames: u32,
-) -> Report {
+    tail: u32,
+    dump: Option<&Path>,
+) -> Result<Report, CliError> {
     let mut peaks = Peaks::default();
     let mut view = SceneView::default();
     let mut frame = Frame::default();
@@ -215,8 +268,12 @@ fn measure(
     let mut build = Vec::with_capacity(capacity);
     let mut whole = Vec::with_capacity(capacity);
 
+    let mut sleep_at_tail = None;
     let wall = Instant::now();
-    for _ in 0..frames {
+    for i in 0..frames {
+        if i == frames - tail {
+            sleep_at_tail = sim.sleep_stats();
+        }
         let t0 = Instant::now();
         sim.update(&loaded.log, options.dt);
         let t1 = Instant::now();
@@ -233,9 +290,14 @@ fn measure(
     }
     let wall_ms = millis(wall.elapsed());
     black_box((&view, &frame));
+    if let Some(dump) = dump {
+        std::fs::write(dump, sim.scene_dump(&view))
+            .map_err(|e| CliError::io(format!("cannot write {}", dump.display()), e))?;
+    }
 
     let status = sim.status(&loaded.log);
-    Report {
+    let last = |v: &[f64]| Summary::of(&v[v.len() - tail as usize..]);
+    Ok(Report {
         log_path: Path::new(path).display().to_string(),
         log_bytes: loaded.stats.bytes,
         log_commits: loaded.stats.commits,
@@ -253,6 +315,13 @@ fn measure(
         extract_view: Summary::of(&extract_view),
         build: Summary::of(&build),
         frame: Summary::of(&whole),
+        tail_frames: tail,
+        tail: [
+            last(&update),
+            last(&extract_view),
+            last(&build),
+            last(&whole),
+        ],
 
         time: status.current_time,
         commits_processed: status.commits_processed,
@@ -273,7 +342,13 @@ fn measure(
 
         hash: hash_view(&view),
         peaks,
-    }
+        sleep: sim.sleep_stats(),
+        sleep_tail: match (sim.sleep_stats(), sleep_at_tail) {
+            (Some(now), Some(then)) if tail > 0 => Some(now.since(&then)),
+            _ => None,
+        },
+        sleep_skip: false,
+    })
 }
 
 impl Report {
@@ -283,6 +358,16 @@ impl Report {
             ("extract_view", &self.extract_view),
             ("build", &self.build),
             ("frame", &self.frame),
+        ]
+    }
+
+    fn tail_phases(&self) -> [(&'static str, &Summary); 4] {
+        let [u, e, b, f] = &self.tail;
+        [
+            ("update", u),
+            ("extract_view", e),
+            ("build", b),
+            ("frame", f),
         ]
     }
 
@@ -318,6 +403,17 @@ impl Report {
                 name, p.total, p.mean, p.p50, p.p95, p.max
             );
         }
+        if self.tail_frames > 0 {
+            let _ = writeln!(s);
+            let _ = writeln!(s, "last {} frames", self.tail_frames);
+            for (name, p) in self.tail_phases() {
+                let _ = writeln!(
+                    s,
+                    "{:<14}{:>13.3}{:>12.6}{:>12.6}{:>12.6}{:>12.6}",
+                    name, p.total, p.mean, p.p50, p.p95, p.max
+                );
+            }
+        }
         let _ = writeln!(s);
         let _ = writeln!(
             s,
@@ -342,6 +438,83 @@ impl Report {
             p.files, p.users, p.dirs, p.view_files, p.view_labels, p.quads, p.text_quads
         );
         let _ = writeln!(s, "hash        {:016x}", self.hash);
+        let pct = |n: u64, of: u64| 100.0 * n as f64 / of.max(1) as f64;
+        if self.sleep_skip {
+            if let Some(z) = &self.sleep_tail {
+                let _ = writeln!(
+                    s,
+                    "sleep tail  last {} frames: {} of {} file logic calls skipped ({:.1} %)",
+                    self.tail_frames,
+                    z.asleep_calls,
+                    z.file_calls,
+                    pct(z.asleep_calls, z.file_calls)
+                );
+            }
+            if let Some(z) = &self.sleep {
+                let _ = writeln!(
+                    s,
+                    "sleep       {} of {} file logic calls skipped ({:.1} %); {} sleeps, wakes \
+                     {} hook / {} dt / {} deadline, at most {} cohorts",
+                    z.asleep_calls,
+                    z.file_calls,
+                    pct(z.asleep_calls, z.file_calls),
+                    z.sleeps,
+                    z.wakes_hook,
+                    z.wakes_dt,
+                    z.wakes_deadline,
+                    z.max_cohorts
+                );
+            }
+            return s;
+        }
+        if let Some(z) = &self.sleep_tail {
+            let _ = writeln!(
+                s,
+                "sleep tail  last {} frames: {} of {} file logic calls asleep ({:.1} %), \
+                 {} of {} dir colour sums reused ({:.1} %), {} of {} colour terms in a \
+                 reusable prefix ({:.1} %)",
+                self.tail_frames,
+                z.asleep_calls,
+                z.file_calls,
+                pct(z.asleep_calls, z.file_calls),
+                z.dir_cached,
+                z.dir_calls,
+                pct(z.dir_cached, z.dir_calls),
+                z.dir_prefix_terms,
+                z.dir_terms,
+                pct(z.dir_prefix_terms, z.dir_terms)
+            );
+        }
+        if let Some(z) = &self.sleep {
+            let _ = writeln!(
+                s,
+                "sleep       {} of {} file logic calls asleep ({:.1} %), {} of {} dir colour sums \
+                 reused ({:.1} %), {} of {} colour terms in a reusable prefix ({:.1} %); {} sleeps, wakes {} hook / {} dt / {} deadline, \
+                 at most {} cohorts",
+                z.asleep_calls,
+                z.file_calls,
+                pct(z.asleep_calls, z.file_calls),
+                z.dir_cached,
+                z.dir_calls,
+                pct(z.dir_cached, z.dir_calls),
+                z.dir_prefix_terms,
+                z.dir_terms,
+                pct(z.dir_prefix_terms, z.dir_terms),
+                z.sleeps,
+                z.wakes_hook,
+                z.wakes_dt,
+                z.wakes_deadline,
+                z.max_cohorts
+            );
+            let _ = writeln!(
+                s,
+                "sleep check {}: {} missed wakes, {} model errors, {} dir colour errors",
+                if z.exact() { "exact" } else { "FAILED" },
+                z.missed_wakes,
+                z.model_errors,
+                z.dir_errors
+            );
+        }
         s
     }
 
@@ -356,7 +529,15 @@ impl Report {
             ])
         };
         let count = |n: usize| Json::uint(n as u64);
-        Json::Object(vec![
+        let mut tail = vec![("frames", Json::uint(u64::from(self.tail_frames)))];
+        if self.tail_frames > 0 {
+            tail.extend(
+                self.tail_phases()
+                    .into_iter()
+                    .map(|(name, p)| (name, phase(p))),
+            );
+        }
+        let mut fields = vec![
             (
                 "log",
                 Json::Object(vec![
@@ -387,6 +568,7 @@ impl Report {
                         .collect(),
                 ),
             ),
+            ("tail", Json::Object(tail)),
             (
                 "final",
                 Json::Object(vec![
@@ -434,7 +616,62 @@ impl Report {
                     ("text_quads", count(self.peaks.text_quads)),
                 ]),
             ),
-        ])
+        ];
+        if self.sleep_skip
+            && let Some(z) = &self.sleep
+        {
+            let mut sleep = vec![
+                ("file_calls", Json::uint(z.file_calls)),
+                ("skipped_calls", Json::uint(z.asleep_calls)),
+                ("sleeps", Json::uint(z.sleeps)),
+                ("wakes_hook", Json::uint(z.wakes_hook)),
+                ("wakes_dt", Json::uint(z.wakes_dt)),
+                ("wakes_deadline", Json::uint(z.wakes_deadline)),
+                ("max_cohorts", Json::uint(z.max_cohorts)),
+            ];
+            if let Some(t) = &self.sleep_tail {
+                sleep.push((
+                    "tail",
+                    Json::Object(vec![
+                        ("file_calls", Json::uint(t.file_calls)),
+                        ("skipped_calls", Json::uint(t.asleep_calls)),
+                    ]),
+                ));
+            }
+            fields.push(("file_sleep", Json::Object(sleep)));
+        } else if let Some(z) = &self.sleep {
+            let mut sleep = vec![
+                ("file_calls", Json::uint(z.file_calls)),
+                ("asleep_calls", Json::uint(z.asleep_calls)),
+                ("dir_calls", Json::uint(z.dir_calls)),
+                ("dir_cached", Json::uint(z.dir_cached)),
+                ("dir_terms", Json::uint(z.dir_terms)),
+                ("dir_prefix_terms", Json::uint(z.dir_prefix_terms)),
+                ("sleeps", Json::uint(z.sleeps)),
+                ("wakes_hook", Json::uint(z.wakes_hook)),
+                ("wakes_dt", Json::uint(z.wakes_dt)),
+                ("wakes_deadline", Json::uint(z.wakes_deadline)),
+                ("max_cohorts", Json::uint(z.max_cohorts)),
+                ("missed_wakes", Json::uint(z.missed_wakes)),
+                ("model_errors", Json::uint(z.model_errors)),
+                ("dir_errors", Json::uint(z.dir_errors)),
+            ];
+            if let Some(t) = &self.sleep_tail {
+                sleep.push((
+                    "tail",
+                    Json::Object(vec![
+                        ("file_calls", Json::uint(t.file_calls)),
+                        ("asleep_calls", Json::uint(t.asleep_calls)),
+                        ("dir_calls", Json::uint(t.dir_calls)),
+                        ("dir_cached", Json::uint(t.dir_cached)),
+                        ("dir_terms", Json::uint(t.dir_terms)),
+                        ("dir_prefix_terms", Json::uint(t.dir_prefix_terms)),
+                    ]),
+                ));
+            }
+            fields.push(("sleep_shadow", Json::Object(sleep)));
+        }
+        Json::Object(fields)
     }
 }
 
@@ -466,6 +703,8 @@ mod tests {
             extract_view: p(0.2),
             build: p(0.3),
             frame: p(0.6),
+            tail_frames: 4,
+            tail: [p(0.1), p(0.2), p(0.3), p(0.7)],
             time: 1_700_000_000,
             commits_processed: 4,
             files: 7,
@@ -485,6 +724,9 @@ mod tests {
                 files: 8,
                 ..Peaks::default()
             },
+            sleep: None,
+            sleep_tail: None,
+            sleep_skip: false,
         }
     }
 
@@ -504,6 +746,7 @@ mod tests {
             "20 quads, 3 bloom quads, 40 text quads, 11 draw commands",
             "hash        00000000000000ab",
             "peak        8 files, 0 users",
+            "last 4 frames",
         ] {
             assert!(text.contains(needle), "missing {needle:?} in\n{text}");
         }
@@ -536,6 +779,8 @@ mod tests {
             "\"hash\": \"00000000000000ab\"",
             "\"draw_commands\": 11",
             "\"peak\": {",
+            "\"tail\": {",
+            "\"p95_ms\": 1.400000",
         ] {
             assert!(text.contains(needle), "missing {needle:?} in\n{text}");
         }

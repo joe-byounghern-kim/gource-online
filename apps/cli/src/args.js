@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // @ts-check
 
-// One optional repository path. npm should start outside the checkout.
+// One optional repository path to watch, or `pack` with up to 50 paths. No path is the current folder.
 
 import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
@@ -13,34 +13,52 @@ export function version() {
 /** Where the command's source can be read: the public repository (package.json `repository`). */
 export const SOURCE = 'https://github.com/joe-byounghern-kim/gource-online';
 
+/** Most repositories one `pack` takes. */
+export const MAX_PACK = 50;
+
+/** A label: one path segment of `[A-Za-z0-9._-]`, 1 to 64 characters, not `.` or `..`. */
+export const LABEL = /^[A-Za-z0-9._-]{1,64}$/;
+
 /**
  * The help text. `bold` marks its headings (in a terminal; plain text elsewhere).
  * @param {(s: string) => string} [bold]
  */
 export function usage(bold = (s) => s) {
   return `${bold('Usage:')} gource-online [options] [repository]
+       gource-online pack [repository]... [pack options]
 
-From a trusted neutral folder outside all projects, pass the checkout path.
-Use a trusted PATH. npm can select local packages and settings before startup.
-Omit the path only for a trusted current checkout. Serves on 127.0.0.1.
-Nothing is uploaded.
+Go to your project folder, then run it with no path. Nothing is uploaded.
+
+${bold('Examples:')}
+  gource-online                    Watch this project in your browser
+  gource-online pack               Save this project as one file in Downloads
+  gource-online ../project         Watch another folder
+  gource-online pack ../app ../api Save several projects in one file
 
 ${bold('Options:')}
   --port <n>         Port on 127.0.0.1 (default: any free port)
   --no-open          Print the link instead of opening the browser
-  --output <file>    Save the history to <file> and exit, to open it in the
-                     Gource player later
+  --output <file>    Save the history to <file> and exit
+  --force            Replace <file> if it is already there
   -h, --help         Show this help
   -v, --version      Show the version
 
-${bold('Examples:')}
-  npx --offline -y gource-online@${version()} --no-open "/path/to/my repo"
-  gource-online --port 8080 ../project
-  gource-online --output history.gitlog ../project
+${bold('Pack:')}
+  Writes one file to read or upload yourself, from 1 to ${MAX_PACK} repositories:
+  names, times, actions and paths, with AI co-author marks. No emails,
+  subjects, commit hashes or file contents.
+  --output <file>    Where to write it (default: your Downloads folder)
+  --force            Replace <file> if it is already there
+  --label <name>     The folder its lines go under, one per repository in
+                     order (default: the repository's folder name).
+                     Letters, digits, ".", "_" and "-", up to 64
+  --anonymize        Write every author as author-<n>
 
-Ask before any download. Relative output uses the caller's folder.
+Use a checkout and a PATH you trust: git reads the project's settings, and
+npm can take its own from the folder it starts in.
 
-Source (GPL-3.0-or-later): ${SOURCE}
+Source (GPL-3.0-or-later):
+${SOURCE}
 `;
 }
 
@@ -48,11 +66,15 @@ export const USAGE = usage();
 
 /**
  * @typedef {object} Options
- * @property {'run' | 'help' | 'version'} action
+ * @property {'run' | 'pack' | 'help' | 'version'} action
  * @property {number} port
  * @property {boolean} open
- * @property {string | null} output
+ * @property {string | null} output      null: a browser, or for pack a new file in Downloads
+ * @property {boolean} [force]           --force: replace the file `output` names
  * @property {string} [repository]
+ * @property {string[]} [repositories]  pack: the paths, in order
+ * @property {string[]} [labels]        pack: one per repository, or none
+ * @property {boolean} [anonymize]      pack: every author as `author-<n>`
  */
 
 export class UsageError extends Error {
@@ -78,6 +100,9 @@ export function parseOptions(argv) {
         port: { type: 'string' },
         'no-open': { type: 'boolean' },
         output: { type: 'string' },
+        label: { type: 'string', multiple: true },
+        anonymize: { type: 'boolean' },
+        force: { type: 'boolean' },
         help: { type: 'boolean', short: 'h' },
         version: { type: 'boolean', short: 'v' },
       },
@@ -88,6 +113,14 @@ export function parseOptions(argv) {
   const { values, positionals } = parsed;
   if (values.help) return { action: 'help', port: 0, open: true, output: null };
   if (values.version) return { action: 'version', port: 0, open: true, output: null };
+  if (values.output !== undefined && values.output.trim() === '') {
+    throw new UsageError('--output needs a file name, such as --output history.gitlog.');
+  }
+  if (values.force && values.output === undefined) throw new UsageError('--force goes with --output <file>, the file to replace.');
+  if (positionals[0] === 'pack') return packOptions(positionals.slice(1), values);
+  if (values.label !== undefined || values.anonymize) {
+    throw new UsageError(`${values.label !== undefined ? '--label' : '--anonymize'} only goes with pack:\ngource-online pack <repository>... --output <file>.`);
+  }
   if (positionals.length > 1 || positionals[0]?.trim() === '') {
     throw new UsageError('Pass at most one nonempty repository path.');
   }
@@ -98,10 +131,49 @@ export function parseOptions(argv) {
       throw new UsageError(`--port must be a number from 1 to 65535, not "${values.port}".`);
     }
   }
-  if (values.output !== undefined && values.output.trim() === '') {
-    throw new UsageError('--output needs a file name, such as --output history.gitlog.');
+  return { action: 'run', port, open: !values['no-open'], output: values.output ?? null, ...(values.force ? { force: true } : {}), ...(positionals.length ? { repository: positionals[0] } : {}) };
+}
+
+/**
+ * `pack [repository]...`: up to 50 paths, or the current folder; a label for each or none.
+ * @param {string[]} paths
+ * @param {{ port?: string, 'no-open'?: boolean, output?: string, label?: string[], anonymize?: boolean, force?: boolean }} values
+ * @returns {Options}
+ */
+function packOptions(paths, values) {
+  if (values.port !== undefined || values['no-open']) {
+    throw new UsageError(`${values.port !== undefined ? '--port' : '--no-open'} does not go with pack, which serves nothing.`);
   }
-  return { action: 'run', port, open: !values['no-open'], output: values.output ?? null, ...(positionals.length ? { repository: positionals[0] } : {}) };
+  if (paths.some((path) => path.trim() === '')) throw new UsageError('A repository path is empty.\nLeave it out to pack the project you are in.');
+  if (paths.length > MAX_PACK) throw new UsageError(`pack takes at most ${MAX_PACK} repositories, not ${paths.length}.`);
+  const labels = values.label ?? [];
+  if (labels.length > 0 && labels.length !== (paths.length || 1)) {
+    throw new UsageError(`Give one --label for each repository, in the same order (${paths.length || 1}),\nor none to use the folder names.`);
+  }
+  for (const [i, label] of labels.entries()) {
+    const problem = labelProblem(label);
+    if (problem) throw new UsageError(`The ${ordinal(i + 1)} --label ${problem}`);
+  }
+  return { action: 'pack', port: 0, open: false, output: values.output ?? null, repositories: paths, labels, anonymize: Boolean(values.anonymize), ...(values.force ? { force: true } : {}) };
+}
+
+/** @param {number} n */
+function ordinal(n) {
+  const suffix = n % 100 >= 11 && n % 100 <= 13 ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' })[n % 10] ?? 'th';
+  return `${n}${suffix}`;
+}
+
+/**
+ * Why `label` cannot be a label, or null when it can: the rest of a sentence about it. The value itself is never
+ * repeated, so a token pasted by mistake is not printed back.
+ * @param {string} label
+ */
+export function labelProblem(label) {
+  if (!LABEL.test(label) || label === '.' || label === '..') {
+    return 'is not allowed.\nUse 1 to 64 letters, digits, ".", "_" or "-" (not "." or ".." alone).';
+  }
+  if (/(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]/.test(label)) return 'looks like a GitHub token. Choose another.';
+  return null;
 }
 
 /**

@@ -11,7 +11,7 @@
 # profiles) by building with strip = false into target/perf-prof.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-site="$(realpath -m "$1")"; shift
+mkdir -p "$1"; site="$(cd "$1" && pwd)"; shift
 logs=(); profiling=0
 for a in "$@"; do
   if [[ $a == --profiling ]]; then profiling=1; else logs+=("$(realpath "$a")"); fi
@@ -23,6 +23,8 @@ if [[ $profiling == 1 ]]; then
 else
   scripts/build-web.sh --release
 fi
+[[ -d node_modules ]] || pnpm install --frozen-lockfile
+pnpm run build:packages >/dev/null
 GOURCE_PLAYER_TEST_BUILD=1 VITE_E2E_HOOKS=1 pnpm -C apps/player build >/dev/null
 rm -rf "$site"
 cp -r apps/player/dist "$site"

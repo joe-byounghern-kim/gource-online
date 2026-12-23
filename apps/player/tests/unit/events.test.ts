@@ -95,3 +95,11 @@ test('commit counts are rounded to two significant figures; failure codes are sh
   expect(failureCode('encoder_unavailable')).toBe('encoder_unavailable');
   for (const code of [22, '', 'Secret', 'my repo', undefined, 'x'.repeat(65)]) expect(failureCode(code)).toBe('internal');
 });
+
+test('the end of a replay goes to the same origins, with nothing in it', () => {
+  const { posted, win } = fakeWindow();
+  const events = senderEvents(win, ['https://a.example', 'https://b.example']);
+  events.only('https://a.example');
+  events.ended();
+  expect(posted).toEqual([{ message: { protocol: 'gource-player', version: 1, type: 'replay-ended' }, origin: 'https://a.example' }]);
+});

@@ -15,6 +15,8 @@ const baseURL = process.env.E2E_BASE_URL ?? `http://127.0.0.1:${PORT}`;
 /** The log sources the dev server allows, for the specs that hold a log open: their own servers listen here. */
 export const HELD_LOG_PORT = PORT - 1;
 export const DROPPED_LOG_PORT = PORT - 2;
+/** A live event's API (tests/live-fixture.ts), for the live specs (viewer#252). */
+export const LIVE_LOG_PORT = PORT - 3;
 
 /** Software WebGL is needed on CI and by the explicit GPU suites, not by the default macOS suite: forcing it there
  * stalls even Canvas2D frames under load, including Playwright's stability checks. */
@@ -55,7 +57,7 @@ export default defineConfig({
     : {
         command: `pnpm exec vite --host 127.0.0.1 --port ${PORT} --strictPort`,
         // The recording's and the engine's test hooks (src/record/hooks.ts, src/test-hooks.ts).
-        env: { VITE_E2E_HOOKS: '1', GOURCE_PLAYER_SOURCES: `http://127.0.0.1:${HELD_LOG_PORT} http://127.0.0.1:${DROPPED_LOG_PORT}` },
+        env: { VITE_E2E_HOOKS: '1', GOURCE_PLAYER_SOURCES: `http://127.0.0.1:${HELD_LOG_PORT} http://127.0.0.1:${DROPPED_LOG_PORT} http://127.0.0.1:${LIVE_LOG_PORT}` },
         url: baseURL,
         reuseExistingServer: !process.env.CI,
         timeout: 60_000,

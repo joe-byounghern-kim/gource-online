@@ -43,7 +43,8 @@
 //! `decor-motion` (`full`, `off`) and the `hide` element `decorations`
 //! (alias `hide-decorations`), and the `hide` element `avatars` (alias
 //! `hide-avatars`) for custom avatars, and `avatar-faces` (default faces for
-//! users without a part of their own; off by default).
+//! users without a part of their own; off by default), and `repo-areas`
+//! (one grid cell per top-level directory, viewer#232; off by default).
 //!
 //! [`OptionEffect::Restart`] is returned for the filters (`ai-filter`
 //! included), the start/stop date and position and `rand-mode`; everything
@@ -100,6 +101,7 @@ pub(crate) const OPTION_NAMES: &[&str] = &[
     "pr-flow-hud",
     "key",
     "disable-auto-rotate",
+    "repo-areas",
     "disable-auto-skip",
     "disable-input",
     "loop",
@@ -438,6 +440,7 @@ bool_options! {
     "avatar-faces" => avatar_faces,
     "pr-flow-hud" => pr_flow_hud,
     "disable-auto-rotate" => disable_auto_rotate,
+    "repo-areas" => repo_areas,
     "disable-input" => disable_input,
     "loop" => loop_playback,
     "no-time-travel" => no_time_travel,

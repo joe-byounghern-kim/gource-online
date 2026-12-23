@@ -12,8 +12,7 @@
 # <label>.txt.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-base="$1"; out="$(realpath -m "$2")"; label="${3:-run}"
-mkdir -p "$out"
+base="$1"; mkdir -p "$2"; out="$(cd "$2" && pwd)"; label="${3:-run}"
 bench() { node "$here/browser-bench.mjs" --base "$base" "$@"; }
 {
   for gpu in gl nvidia; do

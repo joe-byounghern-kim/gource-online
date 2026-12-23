@@ -4,7 +4,7 @@
 // recording wasm module (`gource-web-record`) with WebCodecs, or the mock
 // backend for the mock suite. Neither is loaded during initial playback.
 
-import { loadRecordWasm, parseStatus, type GourceApp, type RecordSnapshot, type RecordWasmModule } from '@gource-online/viewer';
+import { backgroundImages, loadRecordWasm, parseStatus, type GourceApp, type RecordSnapshot, type RecordWasmModule } from '@gource-online/viewer';
 import { testConfig } from './hooks';
 import { webCodecsEncoder, webCodecsSupported } from './encoder';
 import type { MuxerLike, PlannerLike, RecordFactory, RecorderLike } from './types';
@@ -60,7 +60,15 @@ export function loadRecordFactory(mock: boolean): Promise<RecordFactory> {
     const snapshotFor = createSnapshotCache(mod);
     const f: RecordFactory = {
       kind: 'wasm',
-      createRecorder: (app, json) => mod.GourceRecorder.create(snapshotFor(app), undefined, json) as RecorderLike,
+      createRecorder: (app, json) => {
+        const recorder = mod.GourceRecorder.create(snapshotFor(app), undefined, json) as RecorderLike & {
+          set_background_image?(key: string, image: ImageBitmap): void;
+        };
+        // Background images are viewer state, not options (#232): the
+        // recording draws the ones the viewer shows when it starts.
+        for (const [key, image] of backgroundImages(app)) recorder.set_background_image?.(key, image);
+        return recorder;
+      },
       createPlanner: (app, json) => mod.RecordPlanner.create(snapshotFor(app), json) as PlannerLike,
       createMuxer: (config, avcc, recipe) => new mod.Mp4Muxer(config, avcc, recipe) as MuxerLike,
       plan: (app, json) => mod.record_plan(snapshotFor(app), json),

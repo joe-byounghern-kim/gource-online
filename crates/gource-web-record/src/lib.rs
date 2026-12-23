@@ -25,7 +25,7 @@ mod wasm_api {
     use gource_web::snapshot::restore::{parse_meta, restore_log};
     use js_sys::Uint8Array;
     use wasm_bindgen::prelude::*;
-    use web_sys::{HtmlCanvasElement, Performance};
+    use web_sys::{HtmlCanvasElement, ImageBitmap, Performance};
 
     /// Install straight-alpha atlas pixels before constructing any recorder.
     #[cfg(has_external_atlases)]
@@ -149,6 +149,24 @@ mod wasm_api {
         #[wasm_bindgen(getter)]
         pub fn canvas(&self) -> HtmlCanvasElement {
             self.canvas.clone()
+        }
+
+        /// The live view's background image for `key` (viewer#232), as
+        /// `GourceApp.set_background_image` takes it; the page hands each
+        /// over right after `create`. Throws as that does.
+        pub fn set_background_image(
+            &mut self,
+            key: &str,
+            image: &ImageBitmap,
+        ) -> Result<(), JsError> {
+            let engine = self.driver.engine_mut();
+            let slot = engine
+                .set_background(key, image.width(), image.height())
+                .ok_or_else(|| JsError::new("invalid background image"))?;
+            engine
+                .backend_mut()
+                .set_background(slot, Some(image.clone()));
+            Ok(())
         }
 
         pub fn reconfigure(&mut self, options_json: &str) -> Result<(), JsError> {

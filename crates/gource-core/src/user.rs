@@ -238,6 +238,14 @@ impl RUser {
         self.active_actions.retain(|a| a.target != f);
     }
 
+    /// [`User::file_removed`] for every file `leaving` names, in one pass.
+    pub(crate) fn files_removed(&mut self, leaving: &dyn Fn(FileId) -> bool) {
+        let before = self.actions.len();
+        self.actions.retain(|a| !leaving(a.target));
+        self.action_count = self.action_count.wrapping_sub(before - self.actions.len());
+        self.active_actions.retain(|a| !leaving(a.target));
+    }
+
     /// Forget every action, pending or on screen (a seek).
     pub(crate) fn clear_actions(&mut self) {
         self.actions.clear();

@@ -5,7 +5,7 @@
 
 import type { GourceApp } from './engine/types';
 import { ParserClient } from './worker/client';
-import type { LogSource } from './worker/protocol';
+import type { LivePageStatus, LogSource } from './worker/protocol';
 
 export interface LogProgress {
   bytes: number;
@@ -23,6 +23,17 @@ export interface LogError {
   message: string;
 }
 
+/** What a live event's source reports (viewer#252), besides batches and `done`. */
+export type LiveLoaderEvent =
+  /** A page was taken, after its items went into the engine. */
+  | { kind: 'page'; page: LivePageStatus }
+  /** The log started over (a new epoch, or a lost page): the engine's log was dropped (`begin_log`). */
+  | { kind: 'reset'; epoch: number; reason: 'epoch' | 'gap' }
+  /** A poll failed; the next goes after `waitMs`. `since` (unix ms): when the run of errors began. */
+  | { kind: 'retry'; attempt: number; waitMs: number; since: number; status: number | null }
+  /** `404`: the event is unavailable; polling stopped, and the engine keeps what arrived. */
+  | { kind: 'unavailable' };
+
 export interface LogLoaderEvents {
   /** Bytes or commits arrived. `playable` is true from the first batch with a commit in the engine. */
   progress(progress: LogProgress, playable: boolean): void;
@@ -31,6 +42,8 @@ export interface LogLoaderEvents {
   /** No commit could be read: the engine got nothing to finish. */
   empty(done: LogDone): void;
   error(error: LogError): void;
+  /** A live event's source only. */
+  live?(event: LiveLoaderEvent): void;
 }
 
 export class LogLoader {
@@ -74,6 +87,21 @@ export class LogLoader {
             this.fail({ code: e.code, message: e.message });
             return;
           case 'cancelled':
+            return;
+          case 'live-page':
+            this.events.live?.({ kind: 'page', page: e.page });
+            return;
+          case 'live-reset':
+            this.engine.begin_log();
+            this.playable = false;
+            this.events.live?.({ kind: 'reset', epoch: e.epoch, reason: e.reason });
+            return;
+          case 'live-retry':
+            this.events.live?.({ kind: 'retry', attempt: e.attempt, waitMs: e.waitMs, since: e.since, status: e.status });
+            return;
+          case 'live-unavailable':
+            this.close();
+            this.events.live?.({ kind: 'unavailable' });
             return;
         }
       },

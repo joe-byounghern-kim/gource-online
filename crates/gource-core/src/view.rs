@@ -450,6 +450,18 @@ pub struct BrandView {
     pub card: [Option<TextRange>; 3],
 }
 
+/// One `repo-areas` cell (viewer#232): where a top-level directory's tree
+/// is drawn, in world units.
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct AreaView {
+    /// The directory's name without slashes (`owner:repo`); empty for the
+    /// root's own files.
+    pub name: TextRange,
+    /// The cell, inset a little from its neighbours.
+    pub min: Vec2,
+    pub max: Vec2,
+}
+
 /// Most rows of the agent key.
 pub const AGENT_KEY_ROWS: usize = 8;
 
@@ -470,6 +482,8 @@ pub struct SceneView {
     pub users: Vec<UserView>,
     pub actions: Vec<ActionView>,
     pub labels: Vec<LabelView>,
+    /// `repo-areas` cells in order of first appearance; empty when off.
+    pub areas: Vec<AreaView>,
     pub hud: HudView,
     /// Backing storage for every [`TextRange`] in this view.
     pub text: String,
@@ -483,6 +497,7 @@ impl SceneView {
         self.users.clear();
         self.actions.clear();
         self.labels.clear();
+        self.areas.clear();
         self.hud.date = None;
         self.hud.title = None;
         self.hud.message = None;

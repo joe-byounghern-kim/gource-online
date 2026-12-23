@@ -5,6 +5,7 @@
 
 import '../styles/theme.css';
 import '../styles/viewer.css';
+import { LIVE_RECONNECT_CAUTION_MS } from '@gource-online/protocol';
 import { append, h, icon } from '../dom';
 import { parseStatus, type EngineStatus, type GourceApp, type GourceViewerElement } from '@gource-online/viewer';
 import { formatBytes, formatClock, formatCount } from '../format';
@@ -16,6 +17,7 @@ import { installTooltips, setTip, type Tooltips } from '../ui/tooltip';
 import { createHelp } from '../ui/help';
 import type { Modal } from '../ui/modal';
 import { AiSection } from '../ai/section';
+import { BackgroundsSection } from '../backgrounds';
 import { aiStartOptions, loadStoredAi, prefersReducedMotion } from '../ai/stored';
 import {
   STYLE_OPTIONS,
@@ -43,6 +45,8 @@ const SPEEDS = [
   { id: 'fast', label: 'Fast', timeScale: '2' },
 ] as const;
 const STATUS_INTERVAL_MS = 250;
+/** How long the canvas hint stays when playback starts or the keyboard comes back to the canvas. */
+const HINT_MS = 5000;
 const SEEK_STEPS = 10000;
 /** The width of its thumb (viewer.css). */
 const SEEK_THUMB_PX = 14;
@@ -68,6 +72,25 @@ const KEY_OPTIONS = [
 /** `0.33333334` → `0.333`: speed labels stay short whatever the engine computed. */
 function short(n: number): string {
   return String(Number(n.toPrecision(3)));
+}
+
+/** A live event as the viewer shows it (viewer#252). */
+export interface LiveView {
+  /**
+   * `catching-up`: the event so far replays (its pages may still be arriving); `live`: real time; `ended`: the log is
+   * closed and the run is an ordinary, seekable replay.
+   */
+  phase: 'catching-up' | 'live' | 'ended';
+  /** Polls have been failing since this local time (unix ms); null while they work. */
+  reconnectingSince: number | null;
+  /** The event is unavailable (`404`): what is shown stays. */
+  unavailable: boolean;
+  /** Following stopped on an error (the banner offers a retry): what is shown stays. */
+  stopped: boolean;
+  /** The event stopped taking activity at its limit. */
+  limit: boolean;
+  /** Recorded gaps: some activity may be missing. */
+  gaps: number;
 }
 
 export interface ViewerOptions {
@@ -99,6 +122,10 @@ export interface ViewerOptions {
   backLabel?: string;
   /** Starts the run again (after the history failed to load completely). */
   onRetry(): void;
+  /** A page that embeds the replay asked for play and seek alone (`controls=simple`), under the picture instead of over it. */
+  simple?: boolean;
+  /** The replay reached its end: "Replay ended" and Play again now show. */
+  onEnded?(): void;
 }
 
 export class ViewerScreen {
@@ -112,12 +139,21 @@ export class ViewerScreen {
   private readonly panel: ControlPanel;
   /** F1: panel section "Contributors & AI" and its URL notices. */
   private readonly ai: AiSection;
+  /** viewer#232: panel section "Background images". */
+  private readonly backgrounds: BackgroundsSection;
   private readonly panelToggle: HTMLButtonElement;
   private readonly playBtn: HTMLButtonElement;
+  private readonly again = h('button.btn.play-again', {
+    type: 'button', hidden: true, onclick: () => this.replay(),
+  }, icon('refresh'), 'Play again');
+  private readonly ending = h('span', { role: 'status' });
   private readonly seek: HTMLInputElement;
   private readonly seekTip: HTMLElement;
   private readonly seekWrap: HTMLElement;
   private readonly speed: HTMLSelectElement;
+  /** A live event's mark, in the seek bar's place while it is live. */
+  private readonly liveMark: HTMLElement;
+  private live: LiveView | null = null;
   private readonly statusLine: HTMLElement;
   private readonly loadingBox: HTMLElement;
   private readonly loadingFill: HTMLElement;
@@ -173,6 +209,8 @@ export class ViewerScreen {
       ...(opts.linkLength ? { linkLength: opts.linkLength } : {}),
     }, this.values, aiStart);
 
+    this.backgrounds = new BackgroundsSection({ engine: () => this.engine });
+
     this.view = document.createElement('gource-viewer');
     this.canvas = this.view.canvas;
     this.canvas.setAttribute('aria-label', `Gource visualisation of ${opts.display}`);
@@ -200,7 +238,7 @@ export class ViewerScreen {
         setOption: (name, value) => this.setOption(name, value),
         applyFilters: (values) => this.applyFilters(values),
         applyStyle: (preset) => this.applyStyle(preset),
-        section: (id) => (id === 'style' ? this.ai.el : null),
+        section: (id) => (id === 'style' ? this.ai.el : id === 'backgrounds' ? this.backgrounds.el : null),
       },
       this.values,
       () => this.togglePanel(false),
@@ -223,6 +261,7 @@ export class ViewerScreen {
       { 'aria-label': 'Speed', 'data-tip': 'Speed' },
       ...SPEEDS.map((s) => h('option', { value: s.id }, s.label)),
     );
+    this.liveMark = h('span.live-mark', { role: 'status', hidden: true });
     this.statusLine = h('div.status-line', { 'aria-live': 'off' });
     this.loadingFill = h('span.mini-progress-fill');
     this.loadingText = h('span.mini-progress-text');
@@ -234,7 +273,14 @@ export class ViewerScreen {
     );
     this.incompleteNote = h('span.history-incomplete', { hidden: true });
     this.debugBox = h('pre.debug-overlay', { hidden: true, 'aria-label': 'Performance' });
-    this.debugBtn = h('button.icon-btn', { type: 'button', 'aria-label': 'Toggle performance overlay', 'aria-pressed': 'false', onclick: () => this.toggleDebug() }, icon('gauge'));
+    // An expert tool: in the settings panel, not the toolbar (one entry for everything beyond watching).
+    this.debugBtn = h(
+      'button.panel-tool',
+      { type: 'button', 'aria-label': 'Toggle performance overlay', 'aria-pressed': 'false', onclick: () => this.toggleDebug() },
+      icon('gauge'),
+      h('span', {}, 'Performance'),
+      h('span.panel-tool-state', { 'aria-hidden': 'true' }),
+    );
     this.panelToggle = h(
       'button.icon-btn',
       { type: 'button', 'aria-label': 'Settings', 'aria-controls': 'control-panel', 'aria-expanded': 'false', onclick: () => this.togglePanel() },
@@ -249,6 +295,9 @@ export class ViewerScreen {
       values: () => this.values,
       status: () => this.lastStatus,
       setRecording: (active) => this.setRecording(active),
+      // Information, not a success: neutral, and long enough to read.
+      explain: (button, reason) => this.tips.flash(button, reason, { tone: 'info', ms: 4000 }),
+      note: (message) => this.showNote(message),
       dialogChanged: (open) => opts.onRecordDialog?.(open),
       get root() {
         return viewer.el;
@@ -261,23 +310,29 @@ export class ViewerScreen {
     this.shareBtn = shareBtn;
     shareBtn.hidden = opts.shareable === false;
     this.repoName = h('span.viewer-name', {}, opts.display);
-    this.help = createHelp({ recordAvailable: () => !this.record.button.hidden, shareAvailable: () => !this.shareBtn.hidden });
+    this.help = createHelp({ recordAvailable: () => this.record.offeredHere, shareAvailable: () => !this.shareBtn.hidden });
+    // The help sits in the settings panel's head: the toolbar keeps the actions a beginner uses (share, record, settings).
     this.helpBtn = h(
       'button.icon-btn.help-btn',
       { type: 'button', 'aria-label': 'Help', 'aria-haspopup': 'dialog', 'aria-controls': 'viewer-help', onclick: () => this.showHelp() },
       icon('help'),
     );
-    this.tools = h('div.viewer-tools', {}, shareBtn, this.record.button, this.debugBtn, this.panelToggle, this.helpBtn);
+    this.panel.addHeadButton(this.helpBtn);
+    this.panel.appendTools(this.debugBtn);
+    this.tools = h('div.viewer-tools', {}, shareBtn, this.record.button, this.panelToggle);
 
+    const repo = h('div.viewer-repo', {}, h('span.viewer-host', {}, hostLabel(opts.host)), this.repoName);
+    const row = h('div.playback-row', {}, this.playBtn, this.seekWrap, this.liveMark, this.speed);
     const playback = h(
       'div.playback',
       {},
-      h('div.playback-row', {}, this.playBtn, this.seekWrap, this.speed),
+      row,
       this.statusLine,
+      h('div.playback-end', {}, this.ending, this.again),
     );
     this.el = h(
       'main.screen.screen-viewer',
-      { 'data-screen': 'viewer' },
+      { 'data-screen': 'viewer', ...(opts.simple ? { 'data-controls': 'simple' } : {}) },
       h(
         'div.viewer-top',
         {},
@@ -285,7 +340,7 @@ export class ViewerScreen {
           'div.viewer-title',
           {},
           h('button.icon-btn', { type: 'button', 'aria-label': opts.backLabel ?? 'Back to repository selection', onclick: () => opts.onBack() }, icon('back')),
-          h('div.viewer-repo', {}, h('span.viewer-host', {}, hostLabel(opts.host)), this.repoName),
+          repo,
           this.loadingBox,
           this.incompleteNote,
         ),
@@ -302,8 +357,9 @@ export class ViewerScreen {
       this.panel.el,
       this.help.el,
     );
+    this.compactEmbed(repo, row);
     this.followPlaybackHeight(playback);
-    this.tips = installTooltips(this.el, '.viewer-top, .playback');
+    this.tips = installTooltips(this.el, '.viewer-top, .playback, .panel-head');
     this.cleanups.push(() => this.tips.dispose(), () => this.help.dispose());
 
     if (opts.about) this.panel.el.append(opts.about);
@@ -329,6 +385,8 @@ export class ViewerScreen {
       const value = this.values.get(def.name) ?? (def.engineDefault !== undefined ? def.default : undefined);
       if (value === undefined) continue;
       try {
+        // The engine takes any `date-format`: a link gets only the choices listed.
+        if (def.kind === 'select' && !def.choices.some((c) => c.value === value)) throw new Error('unknown choice');
         engine.set_option(def.name, value);
       } catch (err) {
         console.warn(`Ignoring option ${def.name}=${value}:`, err);
@@ -457,6 +515,8 @@ export class ViewerScreen {
     this.values.set('hide-pull-requests', prHidden);
     this.panel.setValue('hide-pull-requests', prHidden);
     this.seekWrap.classList.toggle('is-concealed', items.has('progress') || items.has('mouse'));
+    // The date is on the visualisation: the bar repeats it only when the visualisation hides it.
+    this.el.classList.toggle('date-hidden', items.has('date'));
     this.canvas.classList.toggle('hide-cursor', items.has('mouse'));
   }
 
@@ -562,8 +622,43 @@ export class ViewerScreen {
   show(focus = true): void {
     if (this.view.playing || this.disposed) return;
     this.statusTimer = window.setInterval(() => this.pollStatus(), STATUS_INTERVAL_MS);
+    if (prefersReducedMotion()) this.engine?.set_paused(true);
     this.view.start(focus);
     this.pollStatus();
+    this.settleHint();
+  }
+
+  /**
+   * The canvas hint (gestures or keys) shows for a few seconds when playback starts, then gets out of the way of the
+   * visualisation. It comes back whenever the keyboard moves onto the canvas again.
+   */
+  private settleHint(): void {
+    let timer = window.setTimeout(() => this.el.setAttribute('data-hint', 'done'), HINT_MS);
+    const again = () => {
+      window.clearTimeout(timer);
+      this.el.removeAttribute('data-hint');
+      timer = window.setTimeout(() => this.el.setAttribute('data-hint', 'done'), HINT_MS);
+    };
+    this.canvas.addEventListener('focus', again);
+    this.cleanups.push(() => {
+      window.clearTimeout(timer);
+      this.canvas.removeEventListener('focus', again);
+    });
+  }
+
+  /** Fit the clock under the name between Back and Settings. Move only the non-interactive status line so
+   * resizing the frame (including fullscreen) leaves focus and tab order intact. */
+  private compactEmbed(repo: HTMLElement, row: HTMLElement): void {
+    if (window.parent === window) return;
+    const short = window.matchMedia('(max-width: 640px) and (max-height: 500px)');
+    const layout = () => {
+      this.el.classList.toggle('compact-embed', short.matches);
+      if (short.matches) repo.append(this.statusLine);
+      else row.after(this.statusLine);
+    };
+    layout();
+    short.addEventListener('change', layout);
+    this.cleanups.push(() => short.removeEventListener('change', layout));
   }
 
   /**
@@ -588,6 +683,7 @@ export class ViewerScreen {
     for (const fn of this.cleanups) fn();
     this.panel.dispose();
     this.ai.dispose();
+    this.backgrounds.dispose();
     this.view.dispose();
     this.engine = null;
   }
@@ -639,8 +735,81 @@ export class ViewerScreen {
     this.pollStatus();
   }
 
+  // --- live event (viewer#252) ---
+
+  /**
+   * Shows a live event's state. While it is live a Live mark stands in the seek bar's place; once it ended the run is
+   * an ordinary replay with the seek bar, and the notes about arrival times and missing activity stay.
+   */
+  setLive(view: LiveView): void {
+    this.live = { ...view };
+    this.loadingBox.hidden = true;
+    this.renderLive();
+    this.pollStatus();
+  }
+
+  private renderLive(): void {
+    const live = this.live;
+    if (!live) return;
+    const active = live.phase !== 'ended';
+    this.seekWrap.hidden = active;
+    this.liveMark.hidden = !active;
+    this.el.dataset.live = live.unavailable ? 'unavailable' : live.phase;
+    if (!active) return;
+    let tone: 'live' | 'neutral' | 'caution';
+    let text: string;
+    if (live.unavailable) {
+      tone = 'caution';
+      text = 'Unavailable';
+    } else if (live.stopped) {
+      tone = 'caution';
+      text = 'Stopped';
+    } else if (live.reconnectingSince !== null) {
+      // Neutral at first: a short outage is normal. A caution once it lasts.
+      tone = Date.now() - live.reconnectingSince >= LIVE_RECONNECT_CAUTION_MS ? 'caution' : 'neutral';
+      text = 'Reconnecting…';
+    } else if (live.phase === 'catching-up') {
+      tone = 'neutral';
+      text = 'Catching up';
+    } else {
+      tone = 'live';
+      text = 'Live';
+    }
+    if (this.liveMark.dataset.tone !== tone || this.liveMark.textContent !== text) {
+      this.liveMark.dataset.tone = tone;
+      this.liveMark.replaceChildren(h('span.live-dot', { 'aria-hidden': 'true' }), text);
+    }
+  }
+
+  /** The live event's notes beside the date. */
+  private liveNotes(): HTMLElement[] {
+    const live = this.live;
+    if (!live) return [];
+    const note = (kind: string, text: string, caution = false) =>
+      h(`span.status-note${caution ? '.is-caution' : ''}`, { 'data-live-note': kind }, text);
+    const notes = [note('arrival', 'Times show when pushes arrived')];
+    if (live.unavailable) notes.push(note('unavailable', 'This live event is unavailable', true));
+    else if (live.limit && live.phase !== 'ended') notes.push(note('limit', 'Limit reached: new activity is not shown', true));
+    // An event that ended at its limit may have missed what came after.
+    if (live.gaps > 0 || (live.limit && live.phase === 'ended')) notes.push(note('gaps', 'Some activity may be missing', true));
+    return notes;
+  }
+
+  /** One neutral line over the viewer, dismissible: information, not an error. */
+  showNote(message: string): void {
+    this.banner.hidden = false;
+    this.banner.classList.add('is-info');
+    this.banner.setAttribute('role', 'status');
+    this.banner.replaceChildren(
+      h('span.viewer-banner-text', {}, message),
+      h('button.icon-btn', { type: 'button', 'aria-label': 'Dismiss', onclick: () => (this.banner.hidden = true) }, icon('close')),
+    );
+  }
+
   showBanner(message: string, action?: { label: string; run: () => void }): void {
     this.banner.hidden = false;
+    this.banner.classList.remove('is-info');
+    this.banner.setAttribute('role', 'alert');
     this.banner.replaceChildren();
     append(
       this.banner,
@@ -669,11 +838,21 @@ export class ViewerScreen {
     }
     if (!status) return;
     this.updatePrHoverTitle(engine);
+    if (this.backgrounds.el.open) this.backgrounds.refresh();
     this.lastStatus = status;
+    this.renderLive();
     if (this.recording && !status.paused) this.engine?.set_paused(true);
     // Some key effects land on the next tick (the `s` recolour picks a new seed then).
     this.syncFromEngine();
-    const paused = this.pausedBeforeDrag ?? status.paused;
+    const ended = status.finished && status.commits_loaded > 0 && !this.incomplete &&
+      (!this.live || this.live.phase === 'ended') && this.value('loop') !== 'true';
+    const offerReplay = ended && !this.recording && !this.seeking;
+    if (this.again.hidden === offerReplay) {
+      this.again.hidden = !offerReplay;
+      this.ending.textContent = offerReplay ? 'Replay ended' : '';
+      if (offerReplay) this.opts.onEnded?.();
+    }
+    const paused = ended || (this.pausedBeforeDrag ?? status.paused);
     this.playBtn.replaceChildren(icon(paused ? 'play' : 'pause'));
     this.playBtn.setAttribute('aria-label', paused ? 'Play' : 'Pause');
     this.playBtn.dataset.paused = String(paused);
@@ -702,10 +881,12 @@ export class ViewerScreen {
     this.statusLine.replaceChildren(
       ...(time ? [h('span.status-time', { 'data-stat': 'time' }, time.join(' / '))] : []),
       h('span.status-date', {}, status.date || '—'),
+      ...this.liveNotes(),
       h('span.status-sep', { 'aria-hidden': 'true' }),
       h('span', { 'data-stat': 'commits' }, played),
-      h('span', { 'data-stat': 'files' }, `${formatCount(status.files)} files`),
-      h('span', { 'data-stat': 'users' }, `${formatCount(status.users)} users`),
+      // Detail for a wide window only (viewer.css): a phone's bar keeps one line.
+      h('span.status-extra', { 'data-stat': 'files' }, `${formatCount(status.files)} files`),
+      h('span.status-extra', { 'data-stat': 'users' }, `${formatCount(status.users)} users`),
     );
 
     if (!this.debugBox.hidden) {
@@ -742,9 +923,19 @@ export class ViewerScreen {
     if (this.canvas.title !== title) this.canvas.title = title;
   }
 
+  /** Reuse the current log and filters, even when the progress bar is hidden. */
+  private replay(): void {
+    if (!this.engine || this.recording || this.again.hidden) return;
+    if (document.activeElement === this.again) this.playBtn.focus({ preventScroll: true });
+    this.engine.restart();
+    this.engine.set_paused(false);
+    this.pollStatus();
+  }
+
   private togglePause(): void {
     const engine = this.engine;
     if (!engine || this.recording) return;
+    if (!this.again.hidden) return this.replay();
     const paused = !(this.lastStatus?.paused ?? false);
     engine.set_paused(paused);
     this.pollStatus();
@@ -860,13 +1051,24 @@ export class ViewerScreen {
       target.addEventListener(type, fn as EventListener);
       this.cleanups.push(() => target.removeEventListener(type, fn as EventListener));
     };
-    this.view.addEventListener('gource-key', () => this.pollStatus());
+    this.view.addEventListener('gource-key', (e) => {
+      if (e.detail.key === ' ' && !this.again.hidden) this.replay();
+      else this.pollStatus();
+    });
     this.view.addEventListener('gource-render-error', (e) => this.showBanner(`Rendering stopped: ${e.detail.message}`));
     on(window, 'keydown', (e) => {
       if (e.key !== 'Escape' || !this.view.playing || !this.engine || e.metaKey || e.altKey) return;
       const target = e.target as HTMLElement | null;
+      const panelOpen = this.panel.el.classList.contains('is-open');
+      // Esc inside the open panel closes it and goes back to the button that opened it.
+      if (panelOpen && target instanceof Node && this.panel.el.contains(target)) {
+        this.togglePanel(false, false);
+        this.panelToggle.focus();
+        e.preventDefault();
+        return;
+      }
       if (target !== this.canvas && target !== document.body && target !== this.el) return;
-      if (this.panel.el.classList.contains('is-open')) this.togglePanel(false);
+      if (panelOpen) this.togglePanel(false);
       else if (target === this.canvas) this.playBtn.focus();
       else return;
       e.preventDefault();
@@ -894,18 +1096,23 @@ export class ViewerScreen {
 
   // --- chrome ---
 
-  /** Opens or closes the settings panel; closing it gives the canvas focus unless `focusCanvas` is false. */
+  /**
+   * Opens or closes the settings panel. Opening it moves focus to its heading, so Tab goes on to Help and the
+   * options (the panel comes after the canvas, whose Tab is Gource's); closing it gives the canvas focus unless
+   * `focusCanvas` is false.
+   */
   togglePanel(open?: boolean, focusCanvas = true): void {
-    const next = open ?? !this.panel.el.classList.contains('is-open');
+    const wasOpen = this.panel.el.classList.contains('is-open');
+    const next = open ?? !wasOpen;
     this.panel.el.classList.toggle('is-open', next);
     this.el.classList.toggle('panel-open', next);
     this.panelToggle.setAttribute('aria-expanded', String(next));
+    if (next && !wasOpen) this.panel.focusHeading();
     if (!next && focusCanvas) this.canvas.focus({ preventScroll: true });
   }
 
-  /** Opens the help; the settings panel closes first, so the help is all there is to read. */
+  /** Opens the help over the settings panel; closing it goes back to the panel. */
   private showHelp(): void {
-    this.togglePanel(false, false);
     this.help.show(this.helpBtn);
   }
 

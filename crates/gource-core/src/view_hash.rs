@@ -262,6 +262,15 @@ pub fn hash_view(view: &SceneView) -> u64 {
     hash_ai(&mut h, view);
     hash_pr(&mut h, view);
     hash_avatars(&mut h, view);
+    // Only with repo-areas on, so other views hash as before.
+    if !view.areas.is_empty() {
+        h.list(b"AREA", view.areas.len());
+        for area in &view.areas {
+            h.str(text(area.name));
+            h.vec2(area.min);
+            h.vec2(area.max);
+        }
+    }
 
     h.finish()
 }
@@ -693,5 +702,25 @@ mod tests {
             changed(|v| v.files[0].alpha = f32::NAN),
             changed(|v| v.files[0].alpha = 0.0)
         );
+    }
+
+    #[test]
+    fn areas_count_only_when_present() {
+        use crate::view::AreaView;
+        let base = hash_view(&full_view());
+        let mut v = full_view();
+        v.areas.clear();
+        assert_eq!(hash_view(&v), base);
+        let name = v.push_text("o:a");
+        let area = AreaView {
+            name,
+            min: Vec2::new(-10.0, -5.0),
+            max: Vec2::new(10.0, 5.0),
+        };
+        v.areas.push(area);
+        let one = hash_view(&v);
+        assert_ne!(one, base);
+        v.areas[0].max.x = 11.0;
+        assert_ne!(hash_view(&v), one);
     }
 }

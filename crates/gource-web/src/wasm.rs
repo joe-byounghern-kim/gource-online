@@ -7,7 +7,7 @@
 use gource_core::settings::{OptionEffect, Settings};
 use gource_render_webgl2::WebGl2Backend;
 use wasm_bindgen::prelude::*;
-use web_sys::{HtmlCanvasElement, Performance};
+use web_sys::{HtmlCanvasElement, ImageBitmap, Performance};
 
 use crate::engine::{Clock, Engine};
 use crate::parser::ChunkParser;
@@ -128,6 +128,22 @@ impl GourceApp {
         self.engine.finish_log(total_bytes);
     }
 
+    /// Live mode (viewer#252): the clock is held at least at `floor` unix
+    /// seconds and never goes back; auto-skip is off. NaN ends live mode,
+    /// and the clock runs on at the playback speed from where it is.
+    pub fn set_live_clock(&mut self, floor: f64) {
+        // NaN ends live mode; -Infinity holds the clock (live, no floor yet).
+        let floor =
+            (!floor.is_nan()).then(|| floor.floor().clamp(i64::MIN as f64, i64::MAX as f64) as i64);
+        self.engine.set_live_floor(floor);
+    }
+
+    /// The display cap: above `cap` files (0: none) the files unchanged for
+    /// longest leave the tree. The log keeps every commit.
+    pub fn set_file_cap(&mut self, cap: u32) {
+        self.engine.set_file_cap(cap as usize);
+    }
+
     // --- loop ---
 
     /// Advance and render; call from `requestAnimationFrame` with its
@@ -238,6 +254,46 @@ impl GourceApp {
         self.engine.camera_focus()
     }
 
+    /// Show `image` behind the scene (viewer#232): `key` empty for the
+    /// whole view, or the name of a `repo-areas` cell (`owner:repo`) for
+    /// that cell. Decode it with `premultiplyAlpha: 'none'`, at most 4096
+    /// pixels a side. Viewer state, not an option: recordings started
+    /// afterwards draw it too; links and recipes never hold it. Throws on
+    /// a key that names no possible cell, a bad size or more than 33
+    /// images.
+    pub fn set_background_image(&mut self, key: &str, image: &ImageBitmap) -> Result<(), JsError> {
+        let slot = self
+            .engine
+            .set_background(key, image.width(), image.height())
+            .ok_or_else(|| JsError::new("invalid background image"))?;
+        self.engine
+            .backend_mut()
+            .set_background(slot, Some(image.clone()));
+        Ok(())
+    }
+
+    /// Remove `key`'s background image.
+    pub fn clear_background_image(&mut self, key: &str) {
+        if let Some(slot) = self.engine.clear_background(key) {
+            self.engine.backend_mut().set_background(slot, None);
+        }
+    }
+
+    /// The keys that have a background image.
+    pub fn background_image_keys(&self) -> Vec<String> {
+        self.engine
+            .backgrounds()
+            .iter()
+            .map(|b| b.key.clone())
+            .collect()
+    }
+
+    /// The names of the `repo-areas` cells on screen, in order (empty with
+    /// the option off): the keys a cell's image takes.
+    pub fn area_names(&self) -> Vec<String> {
+        self.engine.area_names()
+    }
+
     /// Rebuild the simulation from the event log.
     pub fn restart(&mut self) {
         self.engine.restart();
@@ -311,6 +367,17 @@ impl LogParser {
     /// Flush the last line and commit.
     pub fn finish(&mut self) -> Vec<u8> {
         self.inner.finish()
+    }
+
+    /// One item of a live log: whole custom-log lines closed as one commit of
+    /// their own. Its commits come with the next `take_batch`.
+    pub fn push_item(&mut self, lines: &[u8]) {
+        self.inner.push_item(lines);
+    }
+
+    /// The commits completed since the last batch, encoded (may be empty).
+    pub fn take_batch(&mut self) -> Vec<u8> {
+        self.inner.take_batch()
     }
 
     pub fn commits(&self) -> f64 {

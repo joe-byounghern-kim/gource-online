@@ -202,7 +202,9 @@ export const fragment = (params: Record<string, string>) => `#${new URLSearchPar
 export interface Got { origin: string; type: string; code?: string; id?: string; event?: string; props?: Record<string, unknown>; features?: string[]; fromPlayer: boolean }
 export const got = (page: Page): Promise<Got[]> => page.evaluate(() => (window as unknown as { got: Got[] }).got);
 /** The handoff's messages, without the player's events and its `features`, which comes before each `ready`. */
-export const gotTypes = async (page: Page) => (await got(page)).filter((m) => m.type !== 'event' && m.type !== 'features').map((m) => (m.code ? `${m.type}:${m.code}` : m.type));
+export const gotTypes = async (page: Page) => (await got(page)).filter((m) => !['event', 'features', 'replay-ended'].includes(String(m.type))).map((m) => (m.code ? `${m.type}:${m.code}` : m.type));
+/** How often the page heard `replay-ended`. A short log may end at any moment, so `gotTypes` leaves it out. */
+export const gotEnds = async (page: Page) => (await got(page)).filter((m) => m.type === 'replay-ended').length;
 /** Every message type the page got, in order, events left out. */
 export const gotAllTypes = async (page: Page) => (await got(page)).filter((m) => m.type !== 'event').map((m) => m.type);
 /** The player's events, as `{ event, props }`. */

@@ -36,6 +36,20 @@ pub(crate) struct Layout {
     pub corner: Vec2,
     pub rect_width: i32,
     pub rect_height: i32,
+    wrap_width: f32,
+}
+
+/// Fit a row without splitting a UTF-8 character. Always consume a glyph
+/// even when the viewport is narrower than one letter.
+fn take_row<'a>(s: &mut &'a str, width: f32, font: &Font, glyphs: &mut dyn GlyphSource) -> &'a str {
+    let n = font.fitting_prefix(glyphs, s, width);
+    let (row, rest) = s.split_at(if n == 0 {
+        s.chars().next().map_or(0, char::len_utf8)
+    } else {
+        n
+    });
+    *s = rest;
+    row
 }
 
 /// `setText(lines[0])`, `addLine(lines[1..])`, then `setPos(pos, true)`
@@ -51,13 +65,17 @@ pub(crate) fn layout(
     // clear()
     let mut rect_width = 0;
     let mut rect_height = 2;
+    let wrap_width = (display.0 as f32 - 6.0).max(0.0);
     for &line in &tb.lines {
-        let s = clip(view.str(line));
-        let width = (font.width(glyphs, s) + 6.0) as i32;
-        if width > rect_width {
-            rect_width = width;
+        let mut s = clip(view.str(line));
+        loop {
+            let row = take_row(&mut s, wrap_width, font, glyphs);
+            rect_width = rect_width.max((font.width(glyphs, row) + 6.0) as i32);
+            rect_height += font.size + 4;
+            if s.is_empty() {
+                break;
+            }
         }
-        rect_height += font.size + 4;
     }
 
     let mut corner = pos;
@@ -81,8 +99,10 @@ pub(crate) fn layout(
         corner.y -= h;
     }
 
+    // An unusually tall tooltip must keep the filename (the first row) visible.
     Layout {
-        corner,
+        corner: corner.max(Vec2::ZERO),
+        wrap_width,
         rect_width,
         rect_height,
     }
@@ -123,17 +143,16 @@ pub(crate) fn draw(
     let x = (l.corner.x as i32 + 2) as f32;
     let mut yinc = 3;
     for &line in &tb.lines {
-        let y = (l.corner.y as i32 + yinc) as f32;
-        font.draw(
-            glyphs,
-            text,
-            Mode::Immediate,
-            x,
-            y,
-            clip(view.str(line)),
-            white,
-        );
-        yinc += font.size + 4;
+        let mut s = clip(view.str(line));
+        loop {
+            let row = take_row(&mut s, l.wrap_width, font, glyphs);
+            let y = (l.corner.y as i32 + yinc) as f32;
+            font.draw(glyphs, text, Mode::Immediate, x, y, row, white);
+            yinc += font.size + 4;
+            if s.is_empty() {
+                break;
+            }
+        }
     }
 }
 
@@ -163,6 +182,21 @@ mod tests {
         assert_eq!(l.rect_width, 157);
         assert_eq!(l.rect_height, 46);
         assert_eq!(l.corner, Vec2::new(100.0, 300.0 - 46.0));
+    }
+
+    #[test]
+    fn long_paths_never_push_the_hovered_filename_off_screen() {
+        let mut g = MonospaceGlyphs;
+        let font = Font::grab(&mut g, 18, 1.0);
+        let mut v = SceneView::default();
+        let name = "a-long-file-name-with-a-unicode-λ-suffix.rs";
+        let t = tb(&mut v, &[name, &"src/".repeat(20)]);
+        let l = layout(&v, &t, Vec2::new(300.0, 50.0), &font, &mut g, (320, 568));
+        assert!(l.corner.x >= 0.0 && l.corner.x + l.rect_width as f32 <= 320.0);
+        let (mut quads, mut text) = (Vec::new(), Vec::new());
+        draw(&v, &t, &l, &font, &mut g, 1.0, &mut quads, &mut text);
+        assert_eq!(text.len(), (name.chars().count() + 80) * 4);
+        assert!(text.iter().all(|v| (0.0..=320.0).contains(&v.pos[0])));
     }
 
     #[test]

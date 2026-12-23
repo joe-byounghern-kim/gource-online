@@ -6,10 +6,12 @@
 // Defaults follow `GourceSettings::setGourceDefaults()` as ported to
 // `gource-core/src/settings.rs`.
 
-export type SectionId = 'look' | 'playback' | 'visibility' | 'filters' | 'style';
+export type SectionId = 'look' | 'backgrounds' | 'playback' | 'visibility' | 'filters' | 'style';
 
 export const SECTIONS: ReadonlyArray<{ id: SectionId; title: string; note?: string }> = [
   { id: 'look', title: 'Colours & bloom' },
+  // viewer#232: built by apps/player/src/backgrounds.ts (images are not options).
+  { id: 'backgrounds', title: 'Background images' },
   { id: 'playback', title: 'Playback & camera' },
   { id: 'visibility', title: 'Visibility & labels' },
   {
@@ -100,7 +102,7 @@ const colour = (name: string, label: string, def: string): ColourDef => ({
 
 export const OPTION_DEFS: ReadonlyArray<OptionDef> = [
   // --- Colours & bloom ---
-  colour('background-colour', 'Background', '1A1A1A'),
+  { ...colour('background-colour', 'Background', '0B0C0E'), engineDefault: '1A1A1A' },
   colour('font-colour', 'Font', 'FFFFFF'),
   colour('dir-colour', 'Directories', 'FFFFFF'),
   colour('selection-colour', 'Selection', 'FFFF4D'),
@@ -130,6 +132,8 @@ export const OPTION_DEFS: ReadonlyArray<OptionDef> = [
   { name: 'follow-user', label: 'Follow user', section: 'playback', kind: 'text', default: '', placeholder: 'User name' },
   { name: 'padding', label: 'Camera padding', section: 'playback', kind: 'range', min: 0.5, max: 1.95, step: 0.05, default: '1.1', hint: 'Gource accepts values below 2.' },
   { name: 'disable-auto-rotate', label: 'Auto-rotate', section: 'playback', kind: 'bool', invert: true, default: 'false' },
+  // viewer#232: each top-level directory (a repository of a multi-repository result) in its own area.
+  { name: 'repo-areas', label: 'An area per repository', section: 'playback', kind: 'bool', default: 'false', hint: 'Each top-level directory gets its own area of the screen. No rotation while on.' },
   { name: 'max-user-speed', label: 'User speed', section: 'playback', kind: 'range', min: 10, max: 2000, step: 10, default: '500' },
   { name: 'user-friction', label: 'User friction', section: 'playback', kind: 'range', min: 0.05, max: 2, step: 0.05, default: '1' },
   { name: 'elasticity', label: 'Elasticity', section: 'playback', kind: 'range', min: 0, max: 2, step: 0.05, default: '0' },
@@ -147,6 +151,20 @@ export const OPTION_DEFS: ReadonlyArray<OptionDef> = [
   { name: 'pull-request-style', label: 'Pull request style', section: 'visibility', kind: 'select', default: 'dim-highlight', choices: [{ value: 'dim-highlight', label: 'Dim open, highlight merged' }] },
   { name: 'pull-request-mode', label: 'Reviews and code links', section: 'visibility', kind: 'select', default: 'basic', choices: [{ value: 'basic', label: 'Basic (existing pull requests)' }, { value: 'full', label: 'Reviews and code links' }], hint: 'Hosted acquisition requires paid access. Imported and frozen histories are never reacquired.' },
   { name: 'title', label: 'Title', section: 'visibility', kind: 'text', default: '', placeholder: 'Shown bottom left' },
+  // Gource's `--date-format`. A link picks one of these, never a format of its own (attach refuses other values): a
+  // history that knows only days or months must not show an invented time.
+  {
+    name: 'date-format',
+    label: 'Date',
+    section: 'visibility',
+    kind: 'select',
+    default: '%A, %d %B, %Y %X',
+    choices: [
+      { value: '%A, %d %B, %Y %X', label: 'Day and time' },
+      { value: '%A, %d %B, %Y', label: 'Day' },
+      { value: '%B %Y', label: 'Month' },
+    ],
+  },
   { name: 'font-scale', label: 'Font scale', section: 'visibility', kind: 'range', min: 0.5, max: 4, step: 0.1, unit: '×', default: '1' },
   { name: 'font-size', label: 'Date & title size', section: 'visibility', kind: 'range', min: 6, max: 64, step: 1, default: '16' },
   { name: 'file-font-size', label: 'File name size', section: 'visibility', kind: 'range', min: 6, max: 64, step: 1, default: '14' },

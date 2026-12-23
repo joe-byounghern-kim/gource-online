@@ -11,6 +11,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { SOURCE, USAGE } from '../src/args.js';
 import { GitError } from '../src/git.js';
+import { PLAYER_PAGE } from '../src/file.js';
 import { HOSTED, main, privacyNotice, stopSignal, summary, version } from '../src/main.js';
 import { fakeDist, git, makeRepo, tempDir } from './helpers.js';
 
@@ -80,7 +81,7 @@ test('--version and --help', async () => {
   const h = await run(['--help'], tempDir());
   assert.equal(h.status, 0);
   assert.match(h.stdout, /Usage: gource-online/);
-  assert.ok(h.stdout.includes(`Source (GPL-3.0-or-later): ${SOURCE}`));
+  assert.ok(h.stdout.includes(`Source (GPL-3.0-or-later):\n${SOURCE}\n`));
   for (const line of h.stdout.split('\n')) assert.ok(line.length <= 80, line);
 });
 
@@ -100,7 +101,7 @@ test('usage mistakes exit with status 2', async () => {
 test('outside a repository it says what to do', async () => {
   const res = await run([], tempDir());
   assert.equal(res.status, 1);
-  assert.match(res.stderr, /^gource-online: \S+ is not inside a git repository\.\nPass the repository path from a trusted neutral folder/);
+  assert.match(res.stderr, /^gource-online: \S+ is not inside a git repository\.\nGo to your project folder first, or pass its path\.\n$/);
   // Nothing else: no notice, no version line, and plain text when piped.
   assert.equal(res.stdout, '');
   assert.doesNotMatch(res.stderr, ANSI);
@@ -138,7 +139,7 @@ test('--output writes the history next to where it ran', async () => {
   assert.equal(res.status, 0, res.stderr);
   assert.match(res.stdout, /\n  2 commits, \d+ B, \d{4}-\d\d-\d\d( to \d{4}-\d\d-\d\d)?\n/);
   assert.ok(res.stdout.includes(privacyNotice(true).join('\n')), res.stdout);
-  assert.match(res.stdout, /\nSaved the history to .*history\.gitlog\n/);
+  assert.match(res.stdout, /\nSaved the history to:\n\/.*history\.gitlog\n/);
   assert.doesNotMatch(res.stdout, ANSI);
   const text = readFileSync(join(repo, 'src', 'history.gitlog'), 'utf8');
   assert.ok(text.startsWith('user:Jane Doe\n1700000000\n'));
@@ -203,6 +204,9 @@ test('it serves the history and opens the browser on it', async () => {
       '',
       ...privacyNotice(false),
       '',
+      'Inspect the code:',
+      SOURCE,
+      '',
       `Reading the history of ${git(repo, ['rev-parse', '--show-toplevel']).trim()}`,
       `  ${summary({ commits: 2, bytes: Number(/2 commits, (\d+) B/.exec(out.text)?.[1]), earliest: 1700000000, latest: 1700000100 })}`,
       '',
@@ -212,7 +216,8 @@ test('it serves the history and opens the browser on it', async () => {
       '',
       'Opening it in your browser. Press Ctrl+C to stop.',
       '',
-      'Public repositories and sign-in features: https://gource.online',
+      'Public repositories and sign-in features:',
+      'https://gource.online',
       '',
     ].join('\n');
     assert.equal(out.text, expected);
@@ -255,7 +260,9 @@ test('in a terminal each step shows its state as a mark, and the link stays unst
     '  • The log includes names, emails, dates, subjects and file paths.',
     '  • The log excludes source file contents.',
     '  • Shows the log in your browser from 127.0.0.1. Nothing is uploaded.',
-    `  • Inspect the code: ${SOURCE}`,
+    '',
+    '  Inspect the code:',
+    `  ${SOURCE}`,
     '',
     `  ✓ Read the history of ${root}`,
     `    ${summary({ commits: 2, bytes, earliest: 1700000000, latest: 1700000100 })}`,
@@ -266,7 +273,8 @@ test('in a terminal each step shows its state as a mark, and the link stays unst
     '',
     '  Open the link in your browser. Press Ctrl+C to stop.',
     '',
-    '  Public repositories and sign-in features: https://gource.online',
+    '  Public repositories and sign-in features:',
+    '  https://gource.online',
   ];
   // The spinner's line is erased once the history is read: nothing of it stays on the screen.
   assert.match(out.text, /\r\x1b\[2K {2}\x1b\[36m⠋\x1b\[39m Reading the history…/);
@@ -366,7 +374,7 @@ test('in a terminal an error is a red cross, what happened, then what to do', as
   const out = collector(true);
   const outside = await main([], { cwd: tempDir(), env: {}, out, err: out, platform: 'linux', stopped: never });
   assert.equal(outside, 1);
-  assert.match(out.text, /^ {2}\x1b\[31m✗\x1b\[39m \x1b\[1m\S+ is not inside a git repository\.\x1b\[22m\n {4}Pass the repository path from a trusted neutral folder/);
+  assert.match(out.text, /^ {2}\x1b\[31m✗\x1b\[39m \x1b\[1m\S+ is not inside a git repository\.\x1b\[22m\n {4}Go to your project folder first, or pass its path\.\n$/);
 
   // A repository without commits: the spinner's line is erased before the error.
   const dir = join(tempDir(), 'empty');
@@ -384,15 +392,90 @@ test('--output in a terminal ends on what was saved', async () => {
   const out = collector(true);
   assert.equal(await main(['--output', 'history.gitlog'], { cwd: repo, env: {}, out, err: out, platform: 'linux', stopped: never }), 0);
   const lines = screen(out.text);
-  assert.deepEqual(lines.slice(-4), ['', `  ✓ Saved the history to ${join(repo, 'history.gitlog')}`, '    Open this file in the Gource player to watch it later.', '']);
+  assert.deepEqual(lines.slice(-10), [
+    '',
+    '  ✓ Saved the history to:',
+    `  ${join(repo, 'history.gitlog')}`,
+    '',
+    '  See it in its folder:',
+    `  xdg-open '${repo}'`,
+    '',
+    '  Nothing is uploaded. To watch it, open the file here:',
+    `  ${PLAYER_PAGE}`,
+    '',
+  ]);
   assert.ok(lines.includes('  • Saves the log to the file you named. Nothing is uploaded.'));
+});
+
+test('--output never replaces a file unless asked, and says so before it reads', async () => {
+  const repo = makeRepo();
+  const cwd = tempDir();
+  writeFileSync(join(cwd, 'mine'), 'keep me');
+  const refused = await run(['--output', 'mine', repo], cwd);
+  assert.equal(refused.status, 1);
+  assert.equal(refused.stdout, '');
+  assert.match(refused.stderr, /mine already exists\.\nChoose another name with --output, or add --force to replace it\.\n$/);
+  assert.equal(readFileSync(join(cwd, 'mine'), 'utf8'), 'keep me');
+  assert.equal((await run(['--output', 'mine', '--force', repo], cwd)).status, 0);
+  assert.match(readFileSync(join(cwd, 'mine'), 'utf8'), /^user:Jane Doe/);
+  // A device or a pipe is no file to lose.
+  if (process.platform !== 'win32') assert.equal((await run(['--output', '/dev/null', repo], cwd)).status, 0);
+});
+
+test('a file that another save makes while the history is read is kept', async () => {
+  const cwd = tempDir();
+  const repo = makeRepo('meanwhile');
+  const out = { text: '', write: (/** @type {string} */ s) => (out.text += s) };
+  const code = await main(['--output', 'saved', repo], { cwd, env: {}, out, err: out, stopped: () => /** @type {any} */ (new Promise(() => {})),
+    read: async () => {
+      writeFileSync(join(cwd, 'saved'), 'theirs');
+      return { commits: 1, bytes: 1, earliest: 1, latest: 1, chunks: [Buffer.from('mine')] };
+    } });
+  assert.equal(code, 1, out.text);
+  assert.equal(readFileSync(join(cwd, 'saved'), 'utf8'), 'theirs');
+  assert.match(out.text, /saved already exists\.\nChoose another name with --output, or add --force to replace it\.\n$/);
+});
+
+
+test('links: OSC 8 only in a terminal known to open them, plain text everywhere else', async () => {
+  const dir = join(tempDir(), "it's 100% (a)");
+  mkdirSync(dir);
+  git(dir, ['init', '-q', '-b', 'main']);
+  git(dir, ['commit', '-q', '--allow-empty', '-m', 'first']);
+  /** @param {NodeJS.ProcessEnv} env @param {boolean} isTTY */
+  const saved = async (env, isTTY = true) => {
+    const out = collector(isTTY);
+    assert.equal(await main(['--output', 'h.gitlog', '--force'], { cwd: dir, env, out, err: out, platform: 'darwin', stopped: never }), 0);
+    return out.text;
+  };
+  const file = join(dir, 'h.gitlog');
+  for (const env of [{ TERM_PROGRAM: 'iTerm.app' }, { TERM_PROGRAM: 'vscode' }, { TERM_PROGRAM: 'Orca' }, { WT_SESSION: '1' }, { VTE_VERSION: '7600' }]) {
+    const text = await saved(env);
+    assert.ok(text.includes(`\n  \x1b]8;;${pathToFileURL(file).href}\x1b\\${file}\x1b]8;;\x1b\\\n`), JSON.stringify(text));
+    assert.ok(text.includes(`\n  \x1b]8;;${PLAYER_PAGE}\x1b\\${PLAYER_PAGE}\x1b]8;;\x1b\\\n`));
+  }
+  for (const env of [{}, { TERM_PROGRAM: 'Apple_Terminal' }, { TERM_PROGRAM: 'vscode', NO_COLOR: '1' }, { TERM_PROGRAM: 'vscode', TERM: 'dumb' }, { TERM_PROGRAM: 'iTerm.app', TMUX: '/tmp/x' }]) {
+    const text = await saved(env);
+    assert.doesNotMatch(text, /\x1b\]/, JSON.stringify(env));
+    // Each is alone on its line, so a terminal can find it whole. The folder command copies as it is.
+    for (const line of [file, PLAYER_PAGE, `open -R '${file.replace("'", "'\\''")}'`]) assert.ok(text.includes(`\n${text.startsWith('gource') ? '' : '  '}${line}\n`), line);
+  }
+  assert.doesNotMatch(await saved({ TERM_PROGRAM: 'iTerm.app' }, false), /\x1b/);
+});
+
+test('every web address printed is alone on its line', async () => {
+  const { out, stop, status } = await serve(['--no-open']);
+  stop();
+  await status;
+  for (const text of [out.text, USAGE]) for (const line of text.split('\n')) if (/https?:/.test(line)) assert.match(line, /^ *https?:\/\/\S+[^.,;:)\s]$/);
 });
 
 test('--help shows examples, with bold headings in a terminal only', async () => {
   const piped = collector();
   assert.equal(await main(['--help'], { env: {}, out: piped, err: piped, platform: 'linux' }), 0);
   assert.equal(piped.text, USAGE);
-  assert.ok(USAGE.includes(`npx --offline -y gource-online@${version()} --no-open "/path/to/my repo"`));
+  // Nothing to replace before it runs.
+  assert.doesNotMatch(USAGE, /\/path\/|<repository>/);
   for (const line of USAGE.split('\n')) assert.ok(line.length <= 80, line);
   const tty = collector(true);
   assert.equal(await main(['--help'], { env: {}, out: tty, err: tty, platform: 'linux' }), 0);
@@ -491,7 +574,7 @@ test('Ctrl+C while the history is read: git is stopped, the spinner goes, and it
   assert.equal(run.git.stop?.aborted, true);
   const lines = screen(run.out.text);
   // One empty line between the notice and the stop: the spinner's line is that line.
-  assert.deepEqual(lines.slice(-4), [`  • Inspect the code: ${SOURCE}`, '', '  ○ Stopped.', '']);
+  assert.deepEqual(lines.slice(-4), [`  ${SOURCE}`, '', '  ○ Stopped.', '']);
   assert.ok(!lines.some((line) => /Reading the history|\^C|commits/.test(line)), run.out.text);
   // And it ends by the signal, as if nobody had listened: a shell script stops there too.
   assert.deepEqual(run.endedBy, ['SIGINT']);
@@ -508,7 +591,7 @@ test('git ended by the signal itself is a stop too, not a failure; piped, nothin
   await tty.began;
   tty.git.reject(new GitError('stopped', 'git was stopped before it had read the history.'));
   assert.equal(await tty.status, 130);
-  assert.deepEqual(screen(tty.out.text).slice(-4), [`  • Inspect the code: ${SOURCE}`, '', '  ○ Stopped.', '']);
+  assert.deepEqual(screen(tty.out.text).slice(-4), [`  ${SOURCE}`, '', '  ○ Stopped.', '']);
   assert.deepEqual(tty.endedBy, ['SIGINT']);
   assert.doesNotMatch(tty.out.text, /✗|git was stopped/);
 
@@ -635,10 +718,10 @@ test('a folder named with control characters cannot draw on the terminal', async
   git(dir, ['commit', '-q', '--allow-empty', '-m', 'first']);
   for (const isTTY of [false, true]) {
     const out = collector(isTTY);
-    assert.equal(await main(['--output', 'history.gitlog'], { cwd: dir, env: {}, out, err: out, platform: 'linux', stopped: never }), 0);
+    assert.equal(await main(['--output', 'history.gitlog', '--force'], { cwd: dir, env: {}, out, err: out, platform: 'linux', stopped: never }), 0);
     assert.doesNotMatch(out.text, /\x1b\]|\x07|\nGource is running at:/, JSON.stringify(out.text));
     assert.match(out.text, /Read(?:ing)? the history of \S*evil\?\]0;title\?\?\[31m\?Gource is running at:\n/);
-    assert.match(out.text, /Saved the history to \S*evil\?\]0;title\?\?\[31m\?Gource is running at:\/history\.gitlog\n/);
+    assert.match(out.text, /Saved the history to:\n *\S*evil\?\]0;title\?\?\[31m\?Gource is running at:\/history\.gitlog\n/);
   }
 });
 

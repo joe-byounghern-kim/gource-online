@@ -5,6 +5,7 @@
 //! and can cancel by dropping this state and the unfinished simulation.
 
 use super::*;
+use crate::areas::AreaOrder;
 use crate::tree::DirId;
 
 #[derive(Default, Copy, Clone, Debug, PartialEq)]
@@ -13,6 +14,7 @@ enum Phase {
     Strings,
     Timeline,
     Fold,
+    AreaOrder,
     PrFold,
     PrFiles,
     Files,
@@ -55,6 +57,11 @@ pub struct RecordPreparation {
     post: Vec<DirId>,
     map: Vec<DirId>,
     new_dirs: usize,
+    /// repo-areas: the areas in the order playback gives them, noted from
+    /// every commit before the cursor, and whether the commit being noted
+    /// is one playback shows.
+    areas: AreaOrder,
+    area_visible: bool,
 }
 
 impl RecordPreparation {
@@ -132,6 +139,37 @@ impl RecordPreparation {
                     self.phase = Phase::Walk;
                 }
             }
+            Phase::AreaOrder => {
+                if !sim.settings.repo_areas || self.commit >= sim.cursor.min(log.commit_count()) {
+                    if sim.settings.repo_areas {
+                        sim.tree
+                            .areas
+                            .replace_order(std::mem::take(&mut self.areas));
+                        // the first tick need not scan the prefix again
+                        sim.areas_order_live = true;
+                    }
+                    // Like seek_to during fresh reconstruction, admit
+                    // historical PR context before code nodes consume the
+                    // shared max-files budget. Both PR folding and
+                    // materialization remain sliced.
+                    self.commit = 0;
+                    self.change = 0;
+                    self.phase = Phase::PrFold;
+                } else if self.change < log.commit(self.commit).changes.len() {
+                    if self.change == 0 {
+                        self.area_visible = sim.visible_commit(log, self.commit);
+                    }
+                    if let Some(path) =
+                        sim.area_change(log, self.commit, self.change, self.area_visible)
+                    {
+                        self.areas.note(path);
+                    }
+                    self.change += 1;
+                } else {
+                    self.commit += 1;
+                    self.change = 0;
+                }
+            }
             Phase::PrFold => {
                 if !log.has_pr() || sim.settings.hide_pull_requests || self.commit >= sim.cursor {
                     self.pr_keys.extend(
@@ -204,6 +242,8 @@ impl RecordPreparation {
             Phase::Snap => {
                 if let Some(&f) = self.shown.get(self.item) {
                     self.item += 1;
+                    // moves the file: wake it first (a no-op on a fresh run)
+                    sim.tree.wake_file(f);
                     let file = &mut sim.tree.files[f];
                     file.pawn.pos = file.dest * file.distance;
                 } else {
@@ -216,6 +256,7 @@ impl RecordPreparation {
                     } else {
                         0
                     };
+                    sim.tree.areas_on = sim.settings.repo_areas;
                     sim.tree.number_tree();
                     self.item = 0;
                     self.phase = Phase::Bounds;
@@ -259,6 +300,8 @@ impl RecordPreparation {
                     }
                 } else {
                     self.item = 0;
+                    // the last tick moved the nodes under the same numbering
+                    sim.tree.refresh_force_records();
                     self.phase = Phase::Forces;
                 }
             }
@@ -269,6 +312,9 @@ impl RecordPreparation {
                     sim.tree.apply_forces_node(d, &quad);
                     sim.tree.dir_quadtree = quad;
                 } else {
+                    // `DirTree::settle`: the areas take their cells between
+                    // the forces and the move
+                    sim.tree.layout_areas(SETTLE_DT);
                     self.item = 0;
                     self.phase = Phase::Move;
                 }
@@ -388,12 +434,9 @@ impl RecordPreparation {
             return;
         }
         if self.commit >= self.next {
-            // Like seek_to during fresh reconstruction, admit historical
-            // PR context before code nodes consume the shared max-files
-            // budget. Both PR folding/materialization remain sliced.
             self.commit = 0;
             self.change = 0;
-            self.phase = Phase::PrFold;
+            self.phase = Phase::AreaOrder;
             return;
         }
         let index = sim.timeline.plays()[self.commit].commit as usize;

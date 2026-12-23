@@ -163,7 +163,7 @@ test('npx gource-online plays and records the checkout in the real engine, on it
     expect(loaded.some((path) => path.endsWith('.wasm'))).toBe(true);
     expect(loaded.filter(path => /\/assets\/(avatars|decorations)-[\w-]+\.png$/.test(path))).toHaveLength(2);
     expect(loaded.some((path) => /\/mock-[^/]*\.js$/.test(path))).toBe(false);
-    expect(output.text).toContain('Public repositories and sign-in features: https://gource.online');
+    expect(output.text).toContain('Public repositories and sign-in features:\nhttps://gource.online\n');
     await page.waitForTimeout(2000);
     await page.screenshot({ path: test.info().outputPath('cli-viewer.png') });
     // The recording link opens a fresh document. Its first Record must use

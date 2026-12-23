@@ -9,8 +9,7 @@
 #   scripts/build-cli.sh [--pack]    --pack also writes apps/cli/gource-online-<version>.tgz
 #
 # Try the package without publishing it:
-#   From a trusted neutral folder, with the actual filename:
-#   npx --offline -y --package=/path/to/cli.tgz gource-online --no-open "/path/to/my repo"
+#   npx --offline -y --package="$PWD/apps/cli/gource-online-<version>.tgz" gource-online
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

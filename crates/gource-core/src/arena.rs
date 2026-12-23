@@ -122,6 +122,12 @@ impl<T> Arena<T> {
         Some(value)
     }
 
+    /// Slots the arena holds room for: every index it hands out before it
+    /// next allocates is below this.
+    pub(crate) fn slot_capacity(&self) -> usize {
+        self.slots.capacity()
+    }
+
     pub(crate) fn get(&self, id: Id<T>) -> Option<&T> {
         let slot = self.slots.get(id.index as usize)?;
         if slot.generation != id.generation {

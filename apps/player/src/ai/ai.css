@@ -59,7 +59,7 @@
 }
 .ai-radio input:checked + span {
   border-color: transparent;
-  background: rgba(90, 169, 255, 0.22);
+  background: rgba(46, 230, 224, 0.22);
   color: #d6e9ff;
 }
 .ai-radio input:focus-visible + span {

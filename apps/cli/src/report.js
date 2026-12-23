@@ -11,9 +11,15 @@
 // console without Unicode) it is the plain ASCII text that scripts and the
 // README rely on, and that text does not change with the marks.
 //
-// The link is on a line of its own and never styled, in either form.
+// Every link and every saved path is alone on its line, with no punctuation and no
+// colour, in either form. A terminal known to open links also gets them as links
+// (OSC 8, style.js useLinks); piped output never holds an escape code.
 
-import { shown, style, useColor, useUnicode } from './style.js';
+import { pathToFileURL } from 'node:url';
+
+import { SOURCE } from './args.js';
+import { PLAYER_PAGE, revealCommand } from './file.js';
+import { linker, shown, style, useColor, useLinks, useUnicode } from './style.js';
 
 /**
  * @typedef {{ write(s: string): unknown, isTTY?: boolean, columns?: number }} Stream
@@ -32,10 +38,61 @@ import { shown, style, useColor, useUnicode } from './style.js';
  * @property {(notice: string[]) => void} privacy  a heading, then its points (main.js, privacyNotice)
  * @property {(root: string) => Reading} reading
  * @property {(file: string) => void} saved      --output wrote the history to `file`
+ * @property {(packed: Packed) => void} packed    pack wrote the upload file
  * @property {(server: { url: string, port: number }, how: 'opened' | 'link' | 'ssh', hosted: string) => void} serving
  * @property {() => void} stopped                Ctrl+C, while it reads or while it serves
  * @property {(usage: (bold: (s: string) => string) => string) => void} help
  */
+
+/**
+ * @typedef {object} Packed
+ * @property {string} file
+ * @property {number} bytes
+ * @property {number} lines
+ * @property {{ label: string, lines: number }[]} labels
+ * @property {number} authors
+ * @property {number} renamed     authors written as `author-<n>`
+ * @property {boolean} anonymized every author was
+ * @property {number} omitted     file changes left out
+ */
+
+/**
+ * What pack says of the file it wrote: how big, the labels, the authors it renamed and what it left out.
+ * @param {Packed} p
+ * @returns {string[]}
+ */
+export function packedLines(p) {
+  const repos = p.labels.length === 1 ? '1 repository' : `${p.labels.length} repositories`;
+  const lines = (/** @type {number} */ n) => `${count(n)} ${n === 1 ? 'line' : 'lines'}`;
+  const authors = p.authors === 1 ? '1 author' : `${count(p.authors)} authors`;
+  return [
+    `Packed ${repos}`,
+    `  ${size(p.bytes)}, ${lines(p.lines)}`,
+    `  Labels: ${p.labels.map((l) => `${l.label} (${lines(l.lines)})`).join(', ')}`,
+    p.anonymized
+      ? `  Authors: ${authors}, all written as author-<n>`
+      : `  Authors: ${authors}, ${count(p.renamed)} written as author-<n> (emails, reserved or unsafe names)`,
+    ...(p.omitted > 0 ? [`  Left out: ${count(p.omitted)} file ${p.omitted === 1 ? 'change' : 'changes'} whose path the file cannot carry`] : []),
+  ];
+}
+
+/**
+ * Where the file is, how to see it in its folder, and the one next step. `link` writes a link.
+ * @param {string} file
+ * @param {NodeJS.Platform} platform
+ * @param {ReturnType<typeof linker>} link
+ * @returns {string[]}
+ */
+export function fileLines(file, platform, link) {
+  const reveal = revealCommand(file, platform);
+  return [
+    link(pathToFileURL(file).href, shown(file)),
+    '',
+    ...(reveal ? ['See it in its folder:', reveal, ''] : []),
+    'Nothing is uploaded. To watch it, open the file here:',
+    link(PLAYER_PAGE),
+  ];
+}
 
 /** Erases the line the cursor is on and returns to its start. */
 const CLEAR_LINE = '\r\x1b[2K';
@@ -76,7 +133,8 @@ function counts(commits, bytes) {
  * @returns {Report}
  */
 export function reporter(stream, env, platform = process.platform) {
-  return useMarks(stream, env, platform) ? marked(stream) : plain(stream, env);
+  const link = linker(useLinks(stream, env));
+  return useMarks(stream, env, platform) ? marked(stream, link, platform) : plain(stream, env, link, platform);
 }
 
 /**
@@ -84,9 +142,11 @@ export function reporter(stream, env, platform = process.platform) {
  * and the counts update in place; piped, only the final count line is written.
  * @param {Stream} stream
  * @param {NodeJS.ProcessEnv} env
+ * @param {ReturnType<typeof linker>} link
+ * @param {NodeJS.Platform} platform
  * @returns {Report}
  */
-function plain(stream, env) {
+function plain(stream, env, link, platform) {
   const s = style(useColor(stream, env));
   const say = (/** @type {string} */ line = '') => stream.write(`${line}\n`);
   const live = Boolean(stream.isTTY);
@@ -98,6 +158,9 @@ function plain(stream, env) {
     privacy([heading, ...points]) {
       say(s.bold(heading));
       for (const point of points) say(point);
+      say();
+      say('Inspect the code:');
+      say(link(SOURCE));
       say();
     },
     reading(root) {
@@ -124,14 +187,23 @@ function plain(stream, env) {
     },
     saved(file) {
       say();
-      say(`Saved the history to ${shown(file)}`);
-      say('Open this file in the Gource player to watch it later.');
+      say('Saved the history to:');
+      for (const line of fileLines(file, platform, link)) say(line);
+    },
+    packed(packed) {
+      const [first, ...rest] = packedLines(packed);
+      say();
+      say(first);
+      for (const line of rest) say(line);
+      say();
+      say('Saved to:');
+      for (const line of fileLines(packed.file, platform, link)) say(line);
     },
     serving(server, how, hosted) {
       say();
       say(s.bold('Gource is running at:'));
       say();
-      say(`  ${server.url}`);
+      say(`  ${link(server.url)}`);
       say();
       if (how === 'ssh') {
         say('This looks like an SSH session, so the link works on this machine only.');
@@ -147,7 +219,8 @@ function plain(stream, env) {
         say('Open the link in your browser. Press Ctrl+C to stop.');
       }
       say();
-      say(s.dim(hosted));
+      say(s.dim('Public repositories and sign-in features:'));
+      say(link(hosted));
     },
     stopped() {},
     help(usage) {
@@ -159,9 +232,11 @@ function plain(stream, env) {
 /**
  * The form with marks, two columns in from the edge.
  * @param {Stream} stream
+ * @param {ReturnType<typeof linker>} link
+ * @param {NodeJS.Platform} platform
  * @returns {Report}
  */
-function marked(stream) {
+function marked(stream, link, platform) {
   const s = style(true);
   /** Whether the cursor is at the start of an empty line already: where the spinner was erased. */
   let fresh = false;
@@ -175,6 +250,9 @@ function marked(stream) {
     privacy([heading, ...points]) {
       say(s.bold(heading));
       for (const point of points) say(`${s.dim('•')} ${point.replace(/^\s*- /, '')}`);
+      say();
+      say(s.dim('Inspect the code:'));
+      say(link(SOURCE));
       say();
     },
     reading(root) {
@@ -211,14 +289,23 @@ function marked(stream) {
     },
     saved(file) {
       say();
-      say(`${s.green('✓')} Saved the history to ${shown(file)}`);
-      say('  Open this file in the Gource player to watch it later.');
+      say(`${s.green('✓')} Saved the history to:`);
+      for (const line of fileLines(file, platform, link)) say(line);
+    },
+    packed(packed) {
+      const [first, ...rest] = packedLines(packed);
+      say();
+      say(`${s.green('✓')} ${first}`);
+      for (const line of rest) say(line);
+      say();
+      say('Saved to:');
+      for (const line of fileLines(packed.file, platform, link)) say(line);
     },
     serving(server, how, hosted) {
       say();
       say(`${s.green('●')} ${s.bold('Gource is running at:')}`);
       say();
-      say(server.url);
+      say(link(server.url));
       say();
       const stop = `Press ${s.bold('Ctrl+C')} to stop.`;
       if (how === 'ssh') {
@@ -235,7 +322,8 @@ function marked(stream) {
         say(`Open the link in your browser. ${stop}`);
       }
       say();
-      say(s.dim(hosted));
+      say(s.dim('Public repositories and sign-in features:'));
+      say(link(hosted));
     },
     stopped() {
       // Over the ^C the terminal echoed, one empty line below what came before.

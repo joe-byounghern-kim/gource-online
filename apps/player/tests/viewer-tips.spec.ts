@@ -12,7 +12,7 @@ const LOG = `http://127.0.0.1:${HELD_LOG_PORT}/tips.log`;
 
 async function openViewer(page: Page) {
   await page.route(LOG, (route) => route.fulfill({ status: 200, contentType: 'text/plain', headers: { 'access-control-allow-origin': '*' }, body: SMALL_LOG }));
-  await page.goto(playing(LOG, { title: 'Tips' }));
+  await page.goto(playing(LOG, { title: 'Tips', 'auto-skip-seconds': '30' }));
   await expect(page.locator('[data-screen="viewer"]')).toBeVisible();
   await expect(page.locator('.seek')).toBeEnabled();
 }
@@ -26,7 +26,6 @@ test('every icon button in the toolbar and the playback bar has a quick tooltip,
 
   for (const [name, text] of [
     ['Settings', 'Settings'],
-    ['Toggle performance overlay', 'Toggle performance overlay'],
     ['Open another log', 'Open another log'],
     ['Copy link to this view', 'Copy link'],
     ['Record video', /^(Record video \(Alt\+R\)|Recording needs the real engine)/],
@@ -131,7 +130,7 @@ test.describe('on a touch screen', () => {
       await page.screenshot({ path: `${process.env.E2E_SHOTS}/touch-hint.png` });
     }
     // A tap shows no tooltip.
-    await page.getByRole('button', { name: 'Toggle performance overlay' }).tap();
+    await page.getByRole('button', { name: 'Settings', exact: true }).tap();
     await page.waitForTimeout(300);
     await expect(tip(page)).toBeHidden();
   });

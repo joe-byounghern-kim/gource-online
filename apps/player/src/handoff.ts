@@ -11,6 +11,7 @@ import {
   PLAYER_HANDOFF_TIMEOUT_MS,
   PLAYER_LOG_FETCH,
   PlayerHandoffReceiver,
+  parseLiveFragment,
   parsePlayerFragment,
   playerMessage,
   playerOriginAllowed,
@@ -70,6 +71,18 @@ const FAILURES: Record<PlayerErrorCode, string> = {
 /** The log named in the page's fragment, a failure for a fragment the player refuses, or null when there is none. */
 export function urlHandoff(location: Location, config: PlayerConfig): Handoff | null {
   if (location.hash.length <= 1) return null;
+  // A live event's link (viewer#252): its secret goes to the live API only, never into another link.
+  try {
+    const live = parseLiveFragment(location.hash, location.href, config.sources);
+    if (live) {
+      return {
+        kind: 'log',
+        log: { source: { kind: 'live', url: live.live, key: live.key }, ...(live.title === undefined ? {} : { title: live.title }), options: {} },
+      };
+    }
+  } catch {
+    return { kind: 'failed', message: 'This live event link is not valid: it must name an allowed live address, a key, and at most a title.' };
+  }
   try {
     const handoff = parsePlayerFragment(location.hash, location.href, config.sources);
     return {

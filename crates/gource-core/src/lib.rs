@@ -16,6 +16,8 @@
 //! Public surface (the contract other crates build against):
 //! - [`events`]: the append-only, interned commit store fed by `gource-sources`.
 //! - [`agents`]: the AI agent table (display name, tint, badge per agent id).
+//! - [`names`]: uncertain author names (pseudonyms, hashes) and the numbered
+//!   labels they are drawn with.
 //! - [`avatar`]: custom avatars (a contributor's tint and accessories) and
 //!   their text form in the custom log.
 //! - [`settings`]: Gource's tunables, addressed by Gource option names.
@@ -36,6 +38,7 @@ pub mod agents;
 pub mod avatar;
 pub mod events;
 pub mod input;
+pub mod names;
 pub mod pace;
 pub mod pr_style;
 pub mod pull_request;
@@ -47,6 +50,7 @@ pub mod view_hash;
 
 // Crate-internal port of Gource's simulation, reached through `sim`.
 mod action;
+mod areas;
 mod arena;
 mod bounds;
 mod camera;
@@ -60,6 +64,7 @@ mod options;
 mod pawn;
 mod quadtree;
 mod rand;
+mod sleep;
 mod tree;
 mod user;
 mod vectors;

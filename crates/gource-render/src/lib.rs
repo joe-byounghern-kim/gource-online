@@ -27,6 +27,7 @@
 mod agent_key;
 mod avatar;
 pub mod avatar_atlas;
+pub mod background;
 pub mod brand;
 mod builder;
 mod deco;
@@ -81,6 +82,9 @@ pub enum TextureId {
     /// [`avatar_atlas`]), grey+alpha; mipmapped up to
     /// [`AVATAR_TEXTURE_MAX_LEVEL`].
     Avatar,
+    /// A background image the host uploaded to this slot
+    /// ([`background::BackgroundImage`], viewer#232).
+    Background(u8),
 }
 
 /// Coordinate space of a command's vertices.

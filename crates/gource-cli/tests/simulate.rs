@@ -120,6 +120,17 @@ fn reporting_does_not_change_the_run() {
     }
 }
 
+/// File sleeping (#234), on by default, prints the same lines as the
+/// reference path.
+#[test]
+fn file_sleeping_does_not_change_the_lines() {
+    let args = ["--frames", "900", "--every", "30"];
+    assert_eq!(
+        simulate(&args),
+        simulate(&[&args[..], &["--no-sleep"]].concat())
+    );
+}
+
 #[test]
 fn viewport_is_part_of_the_state() {
     let hash_of = |args: &[&str]| {

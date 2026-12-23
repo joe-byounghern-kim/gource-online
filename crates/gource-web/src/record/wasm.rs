@@ -66,6 +66,12 @@ impl GourceRecorder {
         // every label is rasterised in the frame that needs it (REC-42)
         backend.set_glyph_budget(u32::MAX);
         let engine = app.engine();
+        // the live view's background images (viewer#232), as drawn now
+        for (slot, image) in engine.backend().background_images().iter().enumerate() {
+            if let Some(image) = image {
+                backend.set_background(slot as u8, Some(image.clone()));
+            }
+        }
         let driver = RecordDriver::create(
             engine,
             engine.simulation().settings_snapshot(),
@@ -75,6 +81,8 @@ impl GourceRecorder {
             PerfClock::new(),
         )
         .map_err(js)?;
+        let mut driver = driver;
+        driver.engine_mut().set_backgrounds(engine.backgrounds());
         Ok(GourceRecorder { driver, canvas })
     }
 

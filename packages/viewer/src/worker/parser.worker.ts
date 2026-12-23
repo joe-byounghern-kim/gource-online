@@ -9,8 +9,10 @@
 // custom log or the output of Gource's git log command (a private
 // repository's history, made in the user's own checkout).
 
+import type { LiveItem } from '@gource-online/protocol';
 import { loadWasm, EngineMissingError } from '../engine/load';
 import type { LogParser } from '../engine/types';
+import { pollLive } from './live-source';
 import type { FromWorker, LogFetch, LogSource, ToWorker } from './protocol';
 
 interface WorkerScope {
@@ -261,7 +263,118 @@ async function* fileChunks(file: Blob, signal: AbortSignal): AsyncGenerator<Uint
   }
 }
 
-function chunksOf(source: LogSource, mock: boolean, signal: AbortSignal): AsyncGenerator<Uint8Array> {
+/** A live log's parser: items in, each closed as its own commit, batches out. */
+interface ItemParser {
+  push_item(lines: Uint8Array): void;
+  take_batch(): Uint8Array;
+  finish(): Uint8Array;
+  commits(): number;
+  bytes(): number;
+  free(): void;
+}
+
+/** Mock mode: batches are the items' lines, each item ended by an empty line (which ends a commit, as in Gource). */
+class MockItemParser implements ItemParser {
+  private parts: Uint8Array[] = [];
+  private commitCount = 0;
+  private total = 0;
+
+  push_item(lines: Uint8Array): void {
+    this.total += lines.byteLength;
+    const text = new TextDecoder().decode(lines);
+    if (text.split('\n').some((line) => line.split('|').length >= 4)) this.commitCount++;
+    this.parts.push(lines, new Uint8Array([10, 10]));
+  }
+  take_batch(): Uint8Array {
+    const size = this.parts.reduce((n, p) => n + p.byteLength, 0);
+    const out = new Uint8Array(size);
+    let at = 0;
+    for (const part of this.parts.splice(0)) {
+      out.set(part, at);
+      at += part.byteLength;
+    }
+    return out;
+  }
+  finish(): Uint8Array {
+    return this.take_batch();
+  }
+  commits(): number {
+    return this.commitCount;
+  }
+  bytes(): number {
+    return this.total;
+  }
+  free(): void {}
+}
+
+const sleepFor = (ms: number, signal: AbortSignal) => sleep(ms, signal);
+
+/** Polls a live event's log (viewer#252) until it is closed, unavailable or cancelled. */
+async function runLive(source: Extract<LogSource, { kind: 'live' }>, mock: boolean, signal: AbortSignal): Promise<void> {
+  const wasm = mock ? null : await loadWasm();
+  const make = (): ItemParser => (wasm ? (new wasm.LogParser() as unknown as ItemParser) : new MockItemParser());
+  let parser = make();
+  const post = (batch: Uint8Array) => {
+    const counts = { commits: parser.commits(), bytes: parser.bytes() };
+    if (batch.byteLength === 0) {
+      scope.postMessage({ type: 'progress', ...counts });
+      return;
+    }
+    const own = batch.byteOffset === 0 && batch.byteLength === batch.buffer.byteLength ? batch : batch.slice();
+    const buffer = own.buffer as ArrayBuffer;
+    scope.postMessage({ type: 'batch', batch: buffer, ...counts }, [buffer]);
+  };
+  let done: 'closed' | 'unavailable' | null = null;
+  try {
+    await pollLive({
+      url: source.url,
+      key: source.key,
+      ...(source.form ? { form: source.form } : {}),
+      signal,
+      io: { fetch: (input, init) => fetch(input, init), sleep: sleepFor, now: () => Date.now() },
+      sink: {
+        items(body: Uint8Array, items: readonly LiveItem[]) {
+          for (const item of items) parser.push_item(body.subarray(item.start, item.end));
+          post(parser.take_batch());
+        },
+        reset(epoch, reason) {
+          // The new epoch's items go to a fresh parser, into a log the page has dropped.
+          parser.free();
+          parser = make();
+          scope.postMessage({ type: 'live-reset', epoch, reason });
+        },
+        page(page) {
+          scope.postMessage({ type: 'live-page', page });
+        },
+        retrying(info) {
+          scope.postMessage({ type: 'live-retry', ...info });
+        },
+        closed() {
+          done = 'closed';
+        },
+        unavailable() {
+          done = 'unavailable';
+        },
+      },
+    });
+    if (signal.aborted) {
+      scope.postMessage({ type: 'cancelled' });
+      return;
+    }
+    if (done === 'unavailable') {
+      scope.postMessage({ type: 'live-unavailable' });
+      return;
+    }
+    if (done === 'closed') {
+      post(parser.finish());
+      scope.postMessage({ type: 'done', commits: parser.commits(), bytes: parser.bytes(), skipped: 0, format: 'custom' });
+    }
+  } finally {
+    parser.free();
+  }
+}
+
+function chunksOf(source: Exclude<LogSource, { kind: 'live' }>, mock: boolean, signal: AbortSignal): AsyncGenerator<Uint8Array> {
   if (source.kind === 'file') return fileChunks(source.file, signal);
   if (mock && source.url.startsWith('mock:')) return fabricatedChunks(signal);
   return fetchedChunks(source.url, source.fetch ?? {}, signal);
@@ -284,6 +397,7 @@ function postBatch(batch: Uint8Array, parser: ChunkParser): void {
 }
 
 async function run(source: LogSource, mock: boolean, signal: AbortSignal): Promise<void> {
+  if (source.kind === 'live') return runLive(source, mock, signal);
   let parser: ChunkParser;
   if (mock) {
     parser = new MockLineParser();

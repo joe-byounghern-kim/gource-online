@@ -19,6 +19,14 @@ export interface GourceApp {
    * no avatar, the name has one supplied already or 4096 names have one.
    */
   set_avatar(name: string, spec: string): boolean;
+  /**
+   * Live mode (viewer#252): the clock is held at least at `floor` unix seconds and never goes back; auto-skip is off.
+   * `-Infinity` holds the clock where it is (live, no floor yet). NaN ends live mode and the clock runs on at the
+   * playback speed. Called before each frame while live.
+   */
+  set_live_clock(floor: number): void;
+  /** The display cap: above `cap` files (0: none) the files unchanged for longest leave the tree; the log keeps them. */
+  set_file_cap(cap: number): void;
 
   // loop
   /** Advance and render; called from requestAnimationFrame. In fixed-dt mode it only redraws. */
@@ -45,6 +53,16 @@ export interface GourceApp {
   /** Viewer state, not an option: the overview camera frames the dirs under `dir` (`/owner:repo/`); '' frames the whole tree. */
   set_camera_focus(dir: string): void;
   camera_focus(): string;
+  /**
+   * viewer#232: show `image` behind the scene, for the whole view (`key` '') or for the `repo-areas` cell of that
+   * top-level directory (`owner:repo`). Viewer state, not an option. Throws on a bad key, size or too many images.
+   * Use `setBackgroundImage` (backgrounds.ts), which keeps the image for recordings.
+   */
+  set_background_image(key: string, image: ImageBitmap): void;
+  clear_background_image(key: string): void;
+  background_image_keys(): string[];
+  /** The `repo-areas` cells on screen, by directory name in order; empty with the option off. */
+  area_names(): string[];
   /** Rebuild the simulation from the event log after "restart" options. */
   restart(): void;
   /** F1: validates `user-style` rules without applying them: `{"ok":true}` or `{"ok":false,"code","line","message"}`. */
@@ -89,6 +107,10 @@ export interface LogParser {
   push(chunk: Uint8Array): Uint8Array;
   /** Flushes the last partial line and commit. */
   finish(): Uint8Array;
+  /** A live log's item: whole custom-log lines closed as one commit of their own; its commits come with `take_batch`. */
+  push_item(lines: Uint8Array): void;
+  /** The commits completed since the last batch (may be empty). */
+  take_batch(): Uint8Array;
   commits(): number;
   bytes(): number;
   skipped_lines(): number;

@@ -27,6 +27,10 @@ export interface RecordHost {
   /** Pauses the live simulation and locks restart-class controls (REC-20), or restores them. */
   setRecording(active: boolean): void;
   dialogChanged?(open: boolean): void;
+  /** Says at the button why Record cannot start now (a tap shows no tooltip). */
+  explain?(button: HTMLElement, reason: string): void;
+  /** Shows one neutral, dismissible line over the viewer (a link's recording on a phone). */
+  note?(message: string): void;
   /** Where the dialog and the banner are attached. */
   root: HTMLElement;
   display: string;
@@ -34,6 +38,9 @@ export interface RecordHost {
   /** The page runs the mock engine (`?mock=1`). */
   mock: boolean;
 }
+
+/** What a phone says instead of opening a link's recording (`record=1`): one neutral line (REC-86). */
+export const PHONE_RECORD_NOTE = 'Recording works on a computer in Chrome or Edge.';
 
 export function recordIcon(): SVGSVGElement {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -78,7 +85,13 @@ export class RecordFeature {
     // them, so they cannot leak into a later viewer in the same page.
     const initial = takeInitialRecordParams();
     this.urlParams = params ?? initial;
-    this.button = h('button.icon-btn.record-btn', { type: 'button', 'aria-label': 'Record video', 'aria-keyshortcuts': 'Alt+R', onclick: () => void this.open() }, recordIcon());
+    // The icon, and on a wide window the word too (record.css); its name stays "Record video".
+    this.button = h(
+      'button.icon-btn.record-btn',
+      { type: 'button', 'aria-label': 'Record video', 'aria-keyshortcuts': 'Alt+R', onclick: () => void this.open() },
+      recordIcon(),
+      h('span.record-btn-label', { 'aria-hidden': 'true' }, 'Record'),
+    );
     this.banner = h(
       'div.record-banner',
       { role: 'status', hidden: true },
@@ -113,7 +126,15 @@ export class RecordFeature {
     return null;
   }
 
-  /** Touch-first devices do not get Record (REC-86). */
+  /** Whether Record can be used on this device at all (not on a phone or a small tablet: REC-86). */
+  get offeredHere(): boolean {
+    return !this.touchFirst();
+  }
+
+  /**
+   * Touch-first devices do not get Record (REC-86): no button, no Alt+R, and a link's `record=1` plays the log with one
+   * neutral line instead of opening the dialog.
+   */
   private touchFirst(): boolean {
     return (this.coarse?.matches ?? false) && window.innerWidth < 768;
   }
@@ -122,6 +143,10 @@ export class RecordFeature {
     if (this.disposed) return;
     const reason = this.disabledReason();
     this.button.hidden = this.touchFirst();
+    if (this.touchFirst() && this.urlParams?.open) {
+      this.urlParams = null;
+      this.host.note?.(PHONE_RECORD_NOTE);
+    }
     // aria-disabled keeps the button focusable so the reason stays reachable.
     this.button.setAttribute('aria-disabled', String(reason !== null));
     this.button.classList.toggle('is-disabled', reason !== null);
@@ -167,7 +192,7 @@ export class RecordFeature {
 
   private keyDown(e: KeyboardEvent): void {
     if (!e.altKey || e.ctrlKey || e.metaKey || e.code !== 'KeyR') return;
-    if (this.host.root.hidden || this.button.hidden) return;
+    if (this.host.root.hidden || this.button.hidden || this.touchFirst()) return;
     e.preventDefault();
     void this.open();
   }
@@ -179,8 +204,12 @@ export class RecordFeature {
       this.dialog.focusProgress();
       return;
     }
-    if (this.disabledReason() !== null) {
+    // A phone never opens the dialog, whatever asks (a link, Try again).
+    if (this.touchFirst()) return;
+    const reason = this.disabledReason();
+    if (reason !== null) {
       this.button.focus();
+      this.host.explain?.(this.button, reason);
       return;
     }
     const effectiveParams = params ?? this.pendingParams ?? (this.urlParams && !this.urlParams.open ? this.takeOptionParams() : undefined);

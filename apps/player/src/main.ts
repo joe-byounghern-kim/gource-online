@@ -8,10 +8,10 @@
 // log it plays, and the avatar data its link names; only the page that opened
 // or embeds it hears how playback went (./events.ts).
 
-import { PLAYER_AVATARS_LIMIT_MS, PLAYER_AVATARS_NOTICE_MS, playerShareUrl, playerUrl, type PlayerAvatarEntry } from '@gource-online/protocol';
-import { EngineMissingError, LogLoader, loadEngine, loadGourceFont, parseStatus, type GourceApp } from '@gource-online/viewer';
+import { LIVE_DISPLAY_FILE_CAP, PLAYER_AVATARS_LIMIT_MS, PLAYER_AVATARS_NOTICE_MS, playerShareUrl, playerUrl, type PlayerAvatarEntry } from '@gource-online/protocol';
+import { EngineMissingError, LiveClock, LogLoader, loadEngine, loadGourceFont, parseStatus, type GourceApp, type LiveLoaderEvent } from '@gource-online/viewer';
 import { isDefault } from '@gource-online/viewer/options';
-import { ViewerScreen } from './screens/viewer';
+import { ViewerScreen, type LiveView } from './screens/viewer';
 import './styles.css';
 import { messageHandoff, senderWindow, urlHandoff, type Handoff, type PlayerLog } from './handoff';
 import { fetchAvatarData } from './avatar-data';
@@ -95,6 +95,7 @@ const main = el(
 document.getElementById('app')!.replaceWith(main);
 
 interface Run {
+  handedOver: boolean;
   viewer: ViewerScreen;
   loader: LogLoader | null;
   cancelled: boolean;
@@ -233,7 +234,11 @@ function play(log: PlayerLog, from: 'url' | 'message' | 'file', style: StyleChoi
   pending = null;
   stop();
   banner.hidden = true;
-  const name = log.title ?? (log.source.kind === 'file' ? log.source.name : 'Gource player');
+  // Another log replaces a live event's link: its secret leaves the address.
+  if (from !== 'url' && new URLSearchParams(window.location.hash.slice(1)).has('live')) history.replaceState(null, '', page());
+  // A live event (viewer#252): its link's secret never goes into another link, a recording, storage or analytics.
+  const live = log.source.kind === 'live';
+  const name = log.title ?? (log.source.kind === 'file' ? log.source.name : live ? 'Live event' : 'Gource player');
   title.textContent = name;
   // A log a page handed over can be private: its name stays out of the browser's history, and its settings out of storage.
   document.title = from === 'message' || name === 'Gource player' ? 'Gource player' : `${name} · Gource player`;
@@ -241,7 +246,9 @@ function play(log: PlayerLog, from: 'url' | 'message' | 'file', style: StyleChoi
   status.textContent = 'Loading…';
   setState('loading');
 
-  const byUrl = from === 'url';
+  const byUrl = from === 'url' && !live;
+  // The player's own option in a handoff, never the engine's (docs/features/player-handoff.md).
+  const { controls, ...engineOptions } = log.options;
   let tooLong = false;
   /** The options of the last view that fitted a link. */
   let sharedOptions: Record<string, string> = linkOptions(new Map(Object.entries(log.options)));
@@ -251,7 +258,10 @@ function play(log: PlayerLog, from: 'url' | 'message' | 'file', style: StyleChoi
     onRecordDialog: (open) => events.recordDialog(open),
     display: name,
     host: from === 'file' ? 'local' : 'log',
-    options: { ...log.options },
+    // A live event shows each repository in its own area.
+    options: { ...(live ? { 'repo-areas': 'true' } : {}), ...engineOptions },
+    // Only a page that holds the replay can ask for less around it: on its own the player keeps every control.
+    simple: EMBEDDED && from === 'message' && controls === 'simple',
     style,
     // Only a log by URL has a link; a handed-over or local log is on no server. A log on this computer
     // (`npx gource-online`, served on 127.0.0.1 with a per-run token) has a link that works nowhere else.
@@ -259,7 +269,10 @@ function play(log: PlayerLog, from: 'url' | 'message' | 'file', style: StyleChoi
     backLabel: 'Open another log',
     // A log a page handed over may be private: its recording has no default title, is named `gource` and warns.
     recordSource: {
-      ...(log.source.kind === 'url' ? logSource('url', log.source.url) : { ...logSource('file', log.source.name), private: from === 'message' }),
+      ...(log.source.kind === 'url' ? logSource('url', log.source.url)
+        // A live event records like a private log: no recipe, no source address, no default title.
+        : log.source.kind === 'live' ? { ...logSource('file', 'live-event'), private: true }
+        : { ...logSource('file', log.source.name), private: from === 'message' }),
       // A recording's cards state no years or contributors of part of a history.
       ...(log.partial ? { partial: true } : {}),
     },
@@ -283,16 +296,17 @@ function play(log: PlayerLog, from: 'url' | 'message' | 'file', style: StyleChoi
       if (link !== window.location.href) history.replaceState(null, '', link);
     },
     onBack: () => {
-      // The page's link would play this log again on reload.
-      if (linked === log) history.replaceState(null, '', page());
+      // The page's link would play this log again on reload; a live event's would keep its secret in the address.
+      if (linked === log || live) history.replaceState(null, '', page());
       stop();
       reset();
       setState('idle');
       start.openButton.focus();
     },
     onRetry: () => play(log, from, style),
+    onEnded: toSender.ended,
   });
-  const current: Run = { viewer, loader: null, cancelled: false, shown: false, events, dropAvatars: () => {} };
+  const current: Run = { handedOver: from === 'message', viewer, loader: null, cancelled: false, shown: false, events, dropAvatars: () => {} };
   run = current;
   if (byUrl) {
     linked = log;
@@ -358,6 +372,7 @@ function play(log: PlayerLog, from: 'url' | 'message' | 'file', style: StyleChoi
   current.dropAvatars = () => {
     for (const timer of timers.splice(0)) window.clearTimeout(timer);
     avatarSlot.dataset.shown = 'false';
+    skipAvatars.onclick = null;
     supplement?.cancel();
   };
   void supplement?.list.then((entries) => {
@@ -396,32 +411,116 @@ function play(log: PlayerLog, from: 'url' | 'message' | 'file', style: StyleChoi
     }
     viewer.attach(engine);
     target = engine;
+    const liveRun = live ? followLive(engine, viewer, current, () => ready()) : null;
     current.loader = new LogLoader(engine, MOCK, {
       progress: (progress, playable) => {
         state.loading.bytes = progress.bytes;
         state.loading.commits = progress.commits;
-        if (playable) ready();
-        viewer.updateLoading(state);
+        if (playable && !live) ready();
+        // A live event's progress is its Live mark, not a download.
+        if (!live) viewer.updateLoading(state);
       },
       done: (done) => {
         Object.assign(state.loading, { bytes: done.bytes, commits: done.commits, finished: true, format: done.format });
         events.loaded(done.bytes, done.commits);
         ready();
         viewer.updateLoading(state);
+        liveRun?.ended();
       },
-      empty: () => fail('No commit could be read from this log.'),
+      empty: () => {
+        // An event that ended without activity: the screen that followed it stays, with nothing to replay.
+        if (liveRun && state.ready) liveRun.ended();
+        else fail(live ? 'This live event ended without any activity.' : 'No commit could be read from this log.');
+      },
       error: (error) => {
         // Before anything plays there is nothing to keep; after, the viewer keeps what arrived and offers a retry.
         if (!state.ready) fail(error.message);
         else {
           state.error = error;
           viewer.updateLoading(state);
+          // Polling stopped with the loader: the Live mark says so.
+          liveRun?.stopped();
         }
       },
+      ...(liveRun ? { live: (event: LiveLoaderEvent) => liveRun.event(event, state.ready) } : {}),
     });
     current.loader.start(log.source);
     if (arrived) release(arrived);
   })();
+}
+
+/**
+ * A live event's run (viewer#252): its clock, which the engine follows before each frame, and its state on the viewer.
+ * The first page shows the viewer, even before any activity arrived.
+ */
+function followLive(engine: GourceApp, viewer: ViewerScreen, current: Run, show: () => void) {
+  const clock = new LiveClock();
+  const view: LiveView = { phase: 'catching-up', reconnectingSince: null, unavailable: false, stopped: false, limit: false, gaps: 0 };
+  engine.set_file_cap(LIVE_DISPLAY_FILE_CAP);
+  // Held until the first page: the engine's own clock must not run ahead of the event.
+  engine.set_live_clock(Number.NEGATIVE_INFINITY);
+  let shown = false;
+  const update = () => {
+    if (shown) viewer.setLive(view);
+  };
+  viewer.view.beforeFrame = () => {
+    const now = Date.now();
+    engine.set_live_clock(clock.target(now));
+    const phase = clock.phase(now);
+    if ((phase === 'live' || phase === 'catching-up') && view.phase !== phase && view.phase !== 'ended') {
+      view.phase = phase;
+      update();
+    }
+  };
+  return {
+    event(event: LiveLoaderEvent, ready: boolean): void {
+      if (current.cancelled) return;
+      switch (event.kind) {
+        case 'page':
+          clock.page(event.page, Date.now());
+          Object.assign(view, { reconnectingSince: null, limit: event.page.limit, gaps: event.page.gaps });
+          if (!ready) show();
+          shown = true;
+          update();
+          return;
+        case 'reset':
+          clock.reset();
+          view.phase = 'catching-up';
+          update();
+          return;
+        case 'retry':
+          view.reconnectingSince = event.since;
+          if (!ready) status.textContent = 'Reconnecting…';
+          update();
+          return;
+        case 'unavailable':
+          if (!ready) {
+            fail('This live event is unavailable.');
+            return;
+          }
+          view.unavailable = true;
+          update();
+          return;
+      }
+    },
+    /** The loader failed and polling stopped: the mark says so, and what arrived stays on screen. */
+    stopped(): void {
+      if (view.phase === 'ended') return;
+      view.stopped = true;
+      view.reconnectingSince = null;
+      update();
+    },
+    /** The log is closed: an ordinary, seekable replay, keeping the arrival-time and missing-activity notes. */
+    ended(): void {
+      clock.end();
+      engine.set_live_clock(Number.NaN);
+      viewer.view.beforeFrame = null;
+      view.phase = 'ended';
+      view.reconnectingSince = null;
+      shown = true;
+      viewer.setLive(view);
+    },
+  };
 }
 
 function take(handoff: Handoff, from: 'url' | 'message'): void {
@@ -478,8 +577,19 @@ window.addEventListener('hashchange', () => {
   } else if (next) take(next, 'url');
 });
 
-// The page closes or goes elsewhere: the log stops playing.
-window.addEventListener('pagehide', () => run?.events.end());
+// A history restore cannot revalidate the sender's account or a one-use
+// transfer. Discard even a partial handoff before the page can be cached.
+window.addEventListener('pagehide', (event) => {
+  if (event.persisted && (pending || run?.handedOver)) {
+    pending?.cancel();
+    pending = null;
+    stop();
+    reset();
+    setState('idle');
+  } else {
+    run?.events.end();
+  }
+});
 
 const byUrl = urlHandoff(window.location, CONFIG);
 if (byUrl) {

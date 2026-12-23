@@ -91,9 +91,11 @@
 }
 .start-lead { margin: 0; color: var(--text-2); font-size: 16px; }
 
+.player-empty { max-width: 720px; }
+/* One column in order of use: the file, the hosted site, then (folded) how to make a file. */
 .start-grid {
   display: grid;
-  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  grid-template-columns: minmax(0, 1fr);
   gap: 16px;
 }
 
@@ -110,7 +112,7 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-height: 260px;
+  min-height: 220px;
   padding: 28px 20px;
   border: 1.5px dashed var(--border-strong);
   background: var(--bg-deep);
@@ -119,7 +121,7 @@
 }
 .player[data-dragging] .start-drop {
   border-color: var(--accent);
-  background: rgba(90, 169, 255, 0.07);
+  background: rgba(46, 230, 224, 0.07);
 }
 .start-drop-icon {
   display: grid;
@@ -128,7 +130,7 @@
   height: 56px;
   margin-bottom: 14px;
   border-radius: 50%;
-  background: rgba(90, 169, 255, 0.1);
+  background: rgba(46, 230, 224, 0.1);
   color: var(--accent);
 }
 .start-drop-icon .icon { width: 26px; height: 26px; }
@@ -139,15 +141,37 @@
 .start-drop .start-privacy { margin-top: 14px; color: var(--green); font-size: 13px; }
 .start-privacy .icon { width: 15px; height: 15px; margin-right: 6px; vertical-align: -3px; }
 
-.start-howto { padding: 20px 20px 22px; }
-.start-howto h3 { margin: 0 0 12px; font-size: 16px; }
+.start-howto { padding: 0; }
+.start-howto[open] { padding-bottom: 22px; }
+.start-howto > summary,
+.start-about-more > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  cursor: pointer;
+  list-style: none;
+}
+.start-howto > summary::-webkit-details-marker,
+.start-about-more > summary::-webkit-details-marker { display: none; }
+.start-howto > summary::before,
+.start-about-more > summary::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  margin: 0 4px 0 2px;
+  border-right: 1.5px solid var(--muted);
+  border-bottom: 1.5px solid var(--muted);
+  transform: rotate(-45deg);
+  transition: transform 0.15s;
+}
+.start-howto[open] > summary::before,
+.start-about-more[open] > summary::before { transform: rotate(45deg); }
+.start-howto > summary { padding: 8px 20px; }
+.start-howto > :not(summary) { margin-left: 20px; margin-right: 20px; }
+.start-howto h3 { margin: 0; font-size: 16px; }
 .start-howto h4 { margin: 0 0 6px; font-size: 14px; }
 .start-howto p { margin: 0 0 10px; color: var(--text-2); }
-.start-steps { margin: 0; padding-left: 20px; }
-.start-steps li { padding-left: 4px; }
-.start-steps li + li { margin-top: 12px; }
-.start-steps li::marker { color: var(--muted); font-weight: 650; }
-.start-steps li > p:last-child { margin-bottom: 0; }
 .start-howto .start-note { font-size: 13px; color: var(--muted); }
 .start-oneshot { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--border); }
 
@@ -205,24 +229,28 @@
   padding: 14px 16px 14px 20px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  background: linear-gradient(90deg, rgba(90, 169, 255, 0.08), rgba(98, 210, 111, 0.05));
+  background: linear-gradient(90deg, rgba(46, 230, 224, 0.08), rgba(98, 210, 111, 0.05));
 }
 .start-site p { margin: 0; flex: 1 1 32ch; color: var(--text-2); }
 .start-site strong { color: var(--text); font-weight: 600; }
 
 .start-about {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px 40px;
-  margin-top: 36px;
-  padding-top: 24px;
+  margin-top: 28px;
+  padding-top: 12px;
   border-top: 1px solid var(--border);
   color: var(--text-2);
   font-size: 14px;
 }
+.start-about-more > summary { color: var(--text-2); font-weight: 600; }
+.start-about-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px 40px;
+  padding: 8px 0 4px;
+}
 .start-about h3 { margin: 0 0 6px; font-size: 14px; color: var(--text); }
 .start-about p { margin: 0 0 10px; }
-.start-about .player-licence { grid-column: 1 / -1; margin-top: 8px; }
+.start-about .player-licence { margin-top: 8px; }
 .start-links { display: flex; flex-wrap: wrap; gap: 6px 18px; }
 .start-link { display: inline-flex; align-items: center; gap: 4px; }
 .start-link .icon,
@@ -236,10 +264,25 @@
   .player-empty { padding-top: 24px; }
   .start-intro h2 { font-size: 24px; }
   .start-lead { font-size: 15px; }
-  .start-grid,
-  .start-about { grid-template-columns: minmax(0, 1fr); }
+  .start-about-grid { grid-template-columns: minmax(0, 1fr); }
   .start-drop { min-height: 0; padding: 24px 16px; }
-  .start-howto { padding: 16px; }
+  .start-howto > summary { padding: 8px 16px; }
+  .start-howto > :not(summary) { margin-left: 16px; margin-right: 16px; }
+  .start-howto[open] { padding-bottom: 16px; }
   .start-site { padding: 14px 16px; }
   .start-site-link { width: 100%; }
+}
+
+/* A phone has no file to drag, and its icon above the button only pushes the button down. */
+@media (hover: none) and (pointer: coarse) {
+  .start-drop-hint,
+  .start-drop-icon { display: none; }
+}
+/* A finger needs 44 px targets: buttons, and links too, kept in their line. */
+@media (pointer: coarse) {
+  .start-site-link,
+  .start-copy,
+  .start-star { min-height: 44px; }
+  .start-link,
+  .player-licence a { display: inline-flex; align-items: center; min-height: 44px; }
 }

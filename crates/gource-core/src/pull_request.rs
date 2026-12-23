@@ -48,6 +48,11 @@ impl PrReceipts {
         }
     }
 
+    /// No file has a receipt: no file can flash.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.files.is_empty()
+    }
+
     pub(crate) fn age(&self, file: FileId, table: &PrTable, runtime: f32) -> Option<f32> {
         self.files
             .range((file, (StrId(0), 0))..=(file, (StrId(u32::MAX), u64::MAX)))

@@ -47,7 +47,8 @@ async function expectApart(page: Page, width: number, height: number) {
   ];
   const tools = page.locator('.viewer-tools .icon-btn:visible');
   const count = await tools.count();
-  expect(count).toBeGreaterThanOrEqual(3);
+  // Record and Settings (Copy link too for a log on another origin); the rest is in the settings panel.
+  expect(count).toBeGreaterThanOrEqual(2);
   for (let i = 0; i < count; i++) parts.push([`toolbar button ${await tools.nth(i).getAttribute('aria-label')}`, await box(tools.nth(i))]);
   const debug = page.locator('.debug-overlay');
   if (await debug.isVisible()) parts.push(['performance overlay', await box(debug)]);
@@ -84,8 +85,12 @@ for (const viewport of [
     await expect(page.locator('[data-stat="commits"]')).toContainText(/\d{2},\d{3} \/ 26,016 commits/);
     await expect(page.locator('[data-stat="files"]')).toContainText(/\d{1,2},\d{3} files/);
     await expect(page.locator('.status-time')).toBeVisible();
-    // With the performance overlay open, as in the report.
+    // With the performance overlay open, as in the report (its switch is in the settings panel).
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    // A narrow window keeps it behind "More options".
+    await page.locator('#control-panel .panel-more > summary').click();
     await page.getByRole('button', { name: 'Toggle performance overlay' }).click();
+    await page.getByRole('button', { name: 'Close settings' }).click();
     await expect(page.locator('.debug-overlay')).toBeVisible();
     if (process.env.E2E_SHOTS) await page.screenshot({ path: `${process.env.E2E_SHOTS}/viewer-${viewport.width}x${viewport.height}.png` });
     await expectApart(page, viewport.width, viewport.height);

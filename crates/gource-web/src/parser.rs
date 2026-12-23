@@ -87,6 +87,33 @@ impl ChunkParser {
         self.encoder.take_batch()
     }
 
+    /// One item of a live log (viewer#252): whole custom-log lines that
+    /// form one commit of their own, closed here even when the next item has
+    /// the same timestamp and user. The commits go into the batch that
+    /// [`ChunkParser::take_batch`] returns. A live log is always a custom
+    /// log.
+    pub fn push_item(&mut self, lines: &[u8]) {
+        if let Parser::Sniffing(head) = &mut self.parser {
+            let head = std::mem::take(head);
+            self.parser = Parser::Custom(Box::new(
+                CustomLogParser::new().with_local_utc_offset(self.utc_offset),
+            ));
+            self.feed(&head);
+        }
+        self.feed(lines);
+        let sink: &mut dyn CommitSink = &mut self.encoder;
+        match &mut self.parser {
+            Parser::Custom(p) => p.end_commit(sink),
+            Parser::Git(p) => p.finish(sink),
+            Parser::Sniffing(_) => unreachable!("the format is chosen above"),
+        }
+    }
+
+    /// The batch of the commits completed since the last batch was taken.
+    pub fn take_batch(&mut self) -> Vec<u8> {
+        self.encoder.take_batch()
+    }
+
     /// End of input: the last line and commit.
     pub fn finish(&mut self) -> Vec<u8> {
         if let Parser::Sniffing(head) = &mut self.parser {
@@ -257,6 +284,69 @@ user:Bob\n1700000100\n\
         let (events, p) = parse_in_chunks(b"5|a|A|/x", 2);
         assert_eq!(p.format(), LogFormat::Custom);
         assert_eq!(events.commit_count(), 1);
+    }
+
+    /// The commits of a live log given as items, `per_batch` items to a batch.
+    fn items_in_batches(items: &[&str], per_batch: usize) -> (EventLog, ChunkParser) {
+        let mut p = ChunkParser::new(0);
+        let mut events = EventLog::new();
+        for batch in items.chunks(per_batch) {
+            for item in batch {
+                p.push_item(item.as_bytes());
+            }
+            apply_batch(&mut events, &p.take_batch()).unwrap();
+        }
+        apply_batch(&mut events, &p.finish()).unwrap();
+        (events, p)
+    }
+
+    fn commits(events: &EventLog) -> Vec<(i64, String, Vec<String>)> {
+        (0..events.commit_count())
+            .map(|i| {
+                let c = events.commit(i);
+                let files = c
+                    .changes
+                    .iter()
+                    .map(|f| events.str(f.path).to_string())
+                    .collect();
+                (c.timestamp, events.str(c.user).to_string(), files)
+            })
+            .collect()
+    }
+
+    const ITEMS: &[&str] = &[
+        "100|Ann|A|/o:r/a\n100|Ann|A|/o:r/b\n",
+        // Same second and author: still its own commit.
+        "100|Ann|M|/o:r/a\n",
+        "101|Bob|A|/o:s/.pull-requests/#3 Title||ev=pr-opened;pr=3;pr-author=Bob;pr-created=90;pr-state=open;pr-initial=0\n",
+        "101|Bob|D|/o:s/x\n",
+    ];
+
+    #[test]
+    fn every_live_item_is_its_own_commit_in_any_batching() {
+        let (one, p) = items_in_batches(ITEMS, ITEMS.len());
+        assert_eq!(p.format(), LogFormat::Custom);
+        assert_eq!(one.commit_count(), 4);
+        assert_eq!(p.stats().skipped_lines, 0);
+        assert_eq!(commits(&one)[0].2, ["/o:r/a", "/o:r/b"]);
+        assert_eq!(
+            commits(&one)[1],
+            (100, "Ann".to_string(), vec!["/o:r/a".to_string()])
+        );
+        for per_batch in [1, 2, 3] {
+            let (events, q) = items_in_batches(ITEMS, per_batch);
+            assert_eq!(commits(&events), commits(&one), "{per_batch} per batch");
+            assert_eq!(q.stats(), p.stats());
+        }
+        // The pull request line went through the PR pipeline.
+        assert!(one.has_pr());
+    }
+
+    #[test]
+    fn an_item_without_a_final_newline_and_an_empty_item_are_read() {
+        let (events, p) = items_in_batches(&["5|a|A|/x", "", "5|a|A|/y\n"], 1);
+        assert_eq!(events.commit_count(), 2);
+        assert_eq!(p.stats().skipped_lines, 0);
     }
 
     #[test]

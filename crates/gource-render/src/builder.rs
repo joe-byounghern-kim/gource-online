@@ -53,8 +53,105 @@ pub struct FrameBuilder {
     /// Projected `RDirNode::spos` per dir (`projected_spos`).
     dir_screen_spos: Vec<Vec2>,
     file_key: FileKey,
+    name_grid: NameGrid,
+    file_names: Vec<std::ops::Range<usize>>,
     /// `Gource::date_x_offset`, logical pixels.
     date_x_offset: i32,
+    /// Background images the backend holds (viewer#232).
+    backgrounds: Vec<crate::background::BackgroundImage>,
+}
+
+/// Occupancy of projected name glyphs, including their bearings. Reuse a
+/// bounded grid so dense histories never compare every file to every other.
+#[derive(Debug, Default)]
+struct NameGrid {
+    cells: Vec<bool>,
+    columns: usize,
+    rows: usize,
+    step: f32,
+}
+
+impl NameGrid {
+    fn reset(&mut self, viewport: Vec2, scale: f32) {
+        self.step = (8.0 * scale).max(viewport.max_element() / 1024.0).max(1.0);
+        self.columns = ((viewport.x / self.step).ceil() as usize).min(1024);
+        self.rows = ((viewport.y / self.step).ceil() as usize).min(1024);
+        self.cells.clear();
+        self.cells.resize(self.columns * self.rows, false);
+    }
+
+    /// Always reserve other names. Ordinary file labels need their whole
+    /// rectangle inside the viewport and clear of every reserved cell.
+    fn reserve(&mut self, vertices: &[QuadVertex], viewport: Vec2, file: bool) -> bool {
+        if vertices.is_empty() {
+            return false;
+        }
+        let (min, max) = vertex_bounds(vertices);
+        if file && (min.min_element() < 0.0 || max.cmpgt(viewport).any()) {
+            return false;
+        }
+        let x =
+            (min.x / self.step) as usize..((max.x / self.step).ceil() as usize).min(self.columns);
+        let y = (min.y / self.step) as usize..((max.y / self.step).ceil() as usize).min(self.rows);
+        if x.is_empty() || y.is_empty() {
+            return false;
+        }
+        let row = |i: usize| i * self.columns + x.start..i * self.columns + x.end;
+        if file && y.clone().any(|i| self.cells[row(i)].contains(&true)) {
+            return false;
+        }
+        for i in y {
+            self.cells[row(i)].fill(true);
+        }
+        true
+    }
+}
+
+fn vertex_bounds<'a>(vertices: impl IntoIterator<Item = &'a QuadVertex>) -> (Vec2, Vec2) {
+    let mut min = Vec2::splat(f32::INFINITY);
+    let mut max = Vec2::splat(f32::NEG_INFINITY);
+    for v in vertices {
+        let p = Vec2::from(v.pos);
+        min = min.min(p);
+        max = max.max(p);
+    }
+    (min, max)
+}
+
+/// Fit the date and shadow in device pixels, leaving the original positioning
+/// alone when it fits. Reuse the emitted glyphs to avoid new atlas sizes.
+fn fit_date<'a>(
+    date: &mut [QuadVertex],
+    width: f32,
+    scale: f32,
+    key: impl Iterator<Item = &'a QuadVertex>,
+) {
+    if date.is_empty() {
+        return;
+    }
+    let (min, max) = vertex_bounds(&*date);
+    let size = max - min;
+    let margin = 4.0 * scale;
+    let mut factor = ((width - 2.0 * margin).max(1.0) / size.x).min(1.0);
+    let (key_min, key_max) = vertex_bounds(key);
+    let mut top = min.y;
+    // The file key starts on the left. Use the strip above its first row
+    // when a centred date would run behind the key on a narrow canvas.
+    if min.x < key_max.x && max.y > key_min.y {
+        factor = factor.min((key_min.y - margin).max(1.0) / size.y);
+        top = (key_min.y - size.y * factor) * 0.5;
+    }
+    let left = if min.x < margin || max.x > width - margin || factor < 1.0 {
+        (width - size.x * factor) * 0.5
+    } else {
+        min.x
+    };
+    let origin = Vec2::new(left, top);
+    if origin != min || factor != 1.0 {
+        for v in date {
+            v.pos = (origin + (Vec2::from(v.pos) - min) * factor).into();
+        }
+    }
 }
 
 /// A range of quads in one stream, half-open.
@@ -177,6 +274,17 @@ impl FrameBuilder {
         FrameBuilder::default()
     }
 
+    /// The background images the backend holds, by key (empty: the whole
+    /// view; otherwise a `repo-areas` cell's name). Replaces the list.
+    pub fn set_backgrounds(&mut self, images: &[crate::background::BackgroundImage]) {
+        self.backgrounds.clear();
+        self.backgrounds.extend_from_slice(images);
+    }
+
+    pub fn backgrounds(&self) -> &[crate::background::BackgroundImage] {
+        &self.backgrounds
+    }
+
     /// Fill `frame` for `view`.
     ///
     /// `dt` is the real frame time in seconds; the HUD animates with
@@ -242,6 +350,9 @@ impl FrameBuilder {
     fn scene(&self, ctx: &Ctx, frame: &mut Frame) {
         let view = ctx.view;
         let s = ctx.settings;
+
+        // Background images (port, viewer#232), under everything.
+        crate::background::emit(&self.backgrounds, view, frame);
 
         // Edges: calcEdges + updateEdgeVBO, screen space.
         let m = Mark::at(&frame.quads);
@@ -490,24 +601,59 @@ impl FrameBuilder {
 
     /// The name pass: dir, file and user names through the font buffer (text
     /// shader shadow), then the selected user/file names drawn directly.
-    fn names(&self, ctx: &Ctx, glyphs: &mut dyn GlyphSource, frame: &mut Frame) {
+    fn names(&mut self, ctx: &Ctx, glyphs: &mut dyn GlyphSource, frame: &mut Frame) {
+        let viewport = ctx.view.viewport;
+        self.name_grid.reset(viewport, ctx.scale);
+        self.file_names.clear();
         let m = Mark::at(&frame.text);
+        // Reserve priority labels first, keeping the original glyph order.
+        // The hover box remains independent in the HUD.
         for label in &ctx.view.labels {
             if !is_selected(label.font) {
+                let start = frame.text.len();
                 self.draw_label(ctx, glyphs, label, Mode::Buffered, &mut frame.text);
+                if label.font == FontRole::FileName {
+                    self.file_names.push(start..frame.text.len());
+                } else {
+                    self.name_grid
+                        .reserve(&frame.text[start..], viewport, false);
+                }
             }
         }
-        let buffered = m.range(&frame.text);
-        ctx.text_command(frame, buffered, SHADOW_STRENGTH);
-
-        let m = Mark::at(&frame.text);
+        let selected_start = frame.text.len();
         for label in &ctx.view.labels {
             if is_selected(label.font) {
+                let start = frame.text.len();
                 self.draw_label(ctx, glyphs, label, Mode::Immediate, &mut frame.text);
+                self.name_grid
+                    .reserve(&frame.text[start..], viewport, false);
             }
         }
-        let selected = m.range(&frame.text);
-        ctx.text_command(frame, selected, 0.0);
+
+        // Compact in place. Each surviving vertex moves at most once.
+        let mut removed = 0;
+        let mut keep = m.0;
+        for range in &self.file_names {
+            if !self
+                .name_grid
+                .reserve(&frame.text[range.clone()], viewport, true)
+            {
+                if removed > 0 {
+                    frame.text.copy_within(keep..range.start, keep - removed);
+                }
+                removed += range.len();
+                keep = range.end;
+            }
+        }
+        if removed > 0 {
+            frame.text.copy_within(keep.., keep - removed);
+            frame.text.truncate(frame.text.len() - removed);
+        }
+        let selected = Mark(selected_start - removed);
+        let buffered = m.range(&frame.text[..selected.0]);
+        ctx.text_command(frame, buffered, SHADOW_STRENGTH);
+        let range = selected.range(&frame.text);
+        ctx.text_command(frame, range, 0.0);
     }
 
     fn draw_label(
@@ -652,6 +798,7 @@ impl FrameBuilder {
                 );
             }
         }
+        let date_vertices = m.0..frame.text.len();
         if let Some(title) = hud.title.filter(|t| !t.is_empty()) {
             medium.with_align_top(false).draw(
                 glyphs,
@@ -815,6 +962,13 @@ impl FrameBuilder {
         let tm = Mark::at(&frame.text);
         self.file_key
             .draw(&key_font, glyphs, scale, &mut frame.quads, &mut frame.text);
+        let (hud_text, key_text) = frame.text.split_at_mut(tm.0);
+        fit_date(
+            &mut hud_text[date_vertices],
+            view.viewport.x,
+            scale,
+            frame.quads[qm.0..].iter().chain(key_text.iter()),
+        );
         let (qr, tr) = (qm.range(&frame.quads), tm.range(&frame.text));
         ctx.hud_quads_command(frame, qr);
         ctx.text_command(frame, tr, 0.0);

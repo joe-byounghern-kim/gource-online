@@ -153,7 +153,7 @@ test('the values show Default, a style, or Custom once anything a style sets dif
   expect(styleState(new Map([...calm, ['hide', 'filenames,progress,mouse']]))).toBe('calm');
   expect(styleState(new Map([...Object.entries(preset('abstract').options), ['hide', 'date,usernames,filenames,dirnames,progress,mouse']]))).toBe('abstract');
   // An explicit default, the automatic font scale and Gource's flag syntax are what they mean.
-  expect(styleState(new Map([['font-scale', ''], ['bloom-intensity', '0.75'], ['key', 'false'], ['background-colour', '#1a1a1a']]))).toBe('default');
+  expect(styleState(new Map([['font-scale', ''], ['bloom-intensity', '0.75'], ['key', 'false'], ['background-colour', '#0b0c0e']]))).toBe('default');
   expect(styleState(new Map([...Object.entries(preset('clear').options), ['key', '1'], ['highlight-dirs', 'yes']]))).toBe('clear');
 });
 

@@ -159,6 +159,46 @@ fn build(b: &mut FrameBuilder, v: &SceneView, s: &Settings) -> Frame {
     f
 }
 
+#[test]
+fn file_labels_need_space_but_selection_and_hover_always_draw() {
+    for scale in [1.0, 2.0] {
+        let mut v = scene();
+        v.ui_scale = scale;
+        v.viewport = VP * scale;
+        v.labels.clear();
+        let settings = Settings::default();
+        let mut builder = FrameBuilder::new();
+        let mut count = |v: &SceneView| build(&mut builder, v, &settings).text.len();
+        let base = count(&v);
+        let anchor = LabelAnchor::WorldTopLeft { pos: Vec2::ZERO };
+        let name = label(&mut v, anchor, "alpha.rs", FontRole::FileName);
+        v.labels.push(name);
+        let one = count(&v);
+        assert!(one > base);
+        let other = label(&mut v, anchor, "beta.rs", FontRole::FileName);
+        v.labels.push(other);
+        assert_eq!(count(&v), one, "overlapping filenames at scale {scale}");
+        let far = label(
+            &mut v,
+            LabelAnchor::WorldTopLeft {
+                pos: Vec2::splat(80.0),
+            },
+            "gamma.rs",
+            FontRole::FileName,
+        );
+        v.labels.push(far);
+        assert!(count(&v) > one);
+        v.labels.pop();
+        let selected = label(&mut v, anchor, "beta.rs", FontRole::FileSelected);
+        v.labels.push(selected);
+        let priority = count(&v);
+        v.labels.drain(..2);
+        assert_eq!(count(&v), priority);
+        v.hud.textbox = None;
+        assert!(count(&v) < priority);
+    }
+}
+
 /// Two builds, so the file key (which needs one interval tick) is visible.
 fn build_warm(v: &SceneView, s: &Settings) -> Frame {
     let mut b = FrameBuilder::new();
@@ -709,6 +749,58 @@ fn date_title_and_message_positions() {
     assert!(
         (glyph_origin(&f, msg_first + msg_glyphs) - Vec2::new(1.0, 12.0 - 11.2)).length() < 1e-3
     );
+}
+
+#[test]
+fn clear_date_fits_the_viewport_and_clears_the_file_key() {
+    let date = "Wednesday, 15 November, 2023 23:37:20";
+    let settings = Settings {
+        font_scale: 1.2,
+        ..Settings::default()
+    };
+    for scale in [1.0, 2.0] {
+        for width in [320.0, 286.0, 390.0, 1280.0] {
+            let mut v = SceneView {
+                viewport: Vec2::new(width, 568.0) * scale,
+                ui_scale: scale,
+                ..SceneView::default()
+            };
+            v.hud.date = Some(v.push_text(date));
+            v.hud.show_key = true;
+            let ext = v.push_text("ts");
+            v.hud.extensions.push(ExtensionCount {
+                ext,
+                colour: Vec3::ONE,
+                count: 17,
+            });
+            let f = build_warm(&v, &settings);
+            // MonospaceGlyphs emits one quad per character, plus its shadow.
+            let glyphs = &f.text[..date.len() * 8];
+            for vertex in glyphs {
+                let [x, y] = vertex.pos;
+                assert!(
+                    (0.0..=v.viewport.x).contains(&x),
+                    "{width} @ {scale}x: x={x}"
+                );
+                assert!(y >= 0.0);
+                if width < 1280.0 {
+                    assert!(y < f.quads[4].pos[1], "date overlaps file key");
+                }
+            }
+            v.hud.show_key = false;
+            let plain = build_warm(&v, &settings);
+            assert_eq!(plain.text.len(), glyphs.len());
+            assert!(
+                plain
+                    .text
+                    .iter()
+                    .all(|vtx| (0.0..=v.viewport.x).contains(&vtx.pos[0]))
+            );
+            if width == 1280.0 {
+                assert_eq!(glyphs, plain.text);
+            }
+        }
+    }
 }
 
 #[test]

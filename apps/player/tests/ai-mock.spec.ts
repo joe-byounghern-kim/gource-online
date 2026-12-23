@@ -28,6 +28,7 @@ function sampleAgentCounts(): Map<string, number> {
 
 async function openSection(page: Page) {
   await page.getByRole('button', { name: 'Settings' }).click();
+  await page.locator('.panel-more > summary').click();
   const section = page.locator('#control-panel [data-section="style"]');
   await section.locator('> summary').click();
   await expect(section).toHaveAttribute('open', '');
