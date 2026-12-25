@@ -12,6 +12,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { statSync } from 'node:fs';
 import { basename } from 'node:path';
 
+import { PeriodFilter } from './period.js';
 import { shown } from './style.js';
 import { resolveTool } from './tools.js';
 
@@ -44,7 +45,7 @@ export const LOG_ARGS = [
 
 export class GitError extends Error {
   /**
-   * @param {'git_missing' | 'not_a_repo' | 'no_commits' | 'git_failed' | 'stopped'} code
+   * @param {'git_missing' | 'not_a_repo' | 'no_commits' | 'not_in_period' | 'git_failed' | 'stopped'} code
    * @param {string} message
    */
   constructor(code, message) {
@@ -56,14 +57,14 @@ export class GitError extends Error {
   }
 }
 
-/** @param {string} cwd */
-function gitTool(cwd) {
+/** @param {string} cwd @param {string[]} [others] */
+function gitTool(cwd, others) {
   try {
     if (!statSync(cwd).isDirectory()) throw new Error();
   } catch {
     throw new GitError('not_a_repo', `${shown(cwd)} is not an accessible directory.\nGo to your project folder first, or pass its path.`);
   }
-  const tool = resolveTool('git', cwd);
+  const tool = resolveTool('git', cwd, others);
   if (!tool) throw gitMissing();
   // Only local objects. Avoid inherited work trees, user helpers and lazy fetches.
   Object.assign(tool.env, {
@@ -76,10 +77,11 @@ function gitTool(cwd) {
 /**
  * The top folder of the work tree that contains `cwd`.
  * @param {string} cwd
+ * @param {string[]} [others]  other folders the command was given: git is not taken from them either
  * @returns {{ root: string, name: string, tool: ReturnType<typeof gitTool> }}
  */
-export function findRepository(cwd) {
-  const tool = gitTool(cwd);
+export function findRepository(cwd, others) {
+  const tool = gitTool(cwd, others);
   const out = spawnSync(tool.file, ['-C', cwd, 'rev-parse', '--show-toplevel'], { cwd: tool.cwd, env: tool.env, encoding: 'utf8' });
   if (out.error) throw gitMissing();
   if (out.signal && STOPS.has(out.signal)) throw stopped(out.signal);
@@ -117,6 +119,16 @@ export function noCommits() {
   return new GitError('no_commits', 'This repository has no commits yet.\nMake a first commit, then run this again.');
 }
 
+/** @param {import('./period.js').Period} period @param {string} [what] */
+export function notInPeriod(period, what = 'commits') {
+  return new GitError('not_in_period', `There are no ${what} ${period.words} (${zone()}).\nChoose another --since or --until, or leave them out.`);
+}
+
+/** The time zone a period's days are in. */
+export function zone() {
+  return Intl.DateTimeFormat().resolvedOptions().timeZone ?? "this computer's time zone";
+}
+
 /**
  * @typedef {object} History
  * @property {Buffer[]} chunks  git's output, in order
@@ -132,20 +144,27 @@ export function noCommits() {
  * @param {(commits: number, bytes: number) => void} [progress] called as output arrives
  * @param {AbortSignal} [stop] ends git early; the promise then rejects with the code `stopped`
  * @param {ReturnType<typeof gitTool>} [tool]
+ * @param {import('./period.js').Period} [period]  keeps only its commits
  * @returns {Promise<History>}
  */
-export async function readHistory(root, progress, stop, tool) {
+export async function readHistory(root, progress, stop, tool, period) {
   /** @type {Buffer[]} */
   const chunks = [];
   const counter = new CommitCounter();
   let bytes = 0;
-  await runLog(root, LOG_ARGS, (chunk) => {
+  const filter = period && new PeriodFilter(period);
+  const keep = (/** @type {Buffer} */ chunk) => {
     chunks.push(chunk);
     bytes += chunk.length;
     counter.push(chunk);
+  };
+  await runLog(root, LOG_ARGS, (chunk) => {
+    if (filter) filter.push(chunk).forEach(keep);
+    else keep(chunk);
     progress?.(counter.commits, bytes);
   }, stop, tool);
-  if (counter.commits === 0) throw noCommits();
+  filter?.finish().forEach(keep);
+  if (counter.commits === 0) throw period && filter?.seen ? notInPeriod(period) : noCommits();
   return { chunks, bytes, commits: counter.commits, earliest: counter.earliest, latest: counter.latest };
 }
 

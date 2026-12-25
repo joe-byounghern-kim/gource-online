@@ -16,6 +16,15 @@ const AWAY = 'Go to your project folder first, then paste this again.';
 /** What a saved file is for: a sentence, then the one address to open, alone on its line. */
 export interface NextStep { readonly say: string; readonly url: string }
 
+// A caller's text goes into the line as it is, and a person runs the line. Each may hold only characters that mean nothing
+// inside double quotes in sh, or single quotes in PowerShell: no quote, `$`, backtick, backslash or line break.
+const VERSION = /^\d[0-9A-Za-z.+-]*$/, SAY = /^[A-Za-z0-9 ,.:-]+$/, URL_TEXT = /^https?:\/\/[A-Za-z0-9._~:/?#=[\]-]+$/;
+function plain(what: string, text: string, allowed: RegExp): string {
+  if (!allowed.test(text)) throw new TypeError(`${what} holds a character a pasted line cannot carry`);
+  return text;
+}
+const checked = ({ say, url }: NextStep): NextStep => ({ say: plain('say', say, SAY), url: plain('url', url, URL_TEXT) });
+
 const sh = (steps: string): string => `sh -c '${steps}'`;
 const FIND = `r=$(git rev-parse --show-toplevel) || { echo "${AWAY}"; exit 1; }`;
 // `cd ""` stays where it is, which is the project: go on only with a folder that was made.
@@ -33,10 +42,12 @@ const psTold = ({ say, url }: NextStep): string => `if (!$LASTEXITCODE) { '', 'Y
 /** One command for each kind of terminal. */
 export interface Lines { readonly unix: string; readonly windows: string }
 
-const npx = (version: string, unixArgs: string, windowsArgs: string) => ({
-  unix: `npx --ignore-scripts gource-online@${version} ${unixArgs}`, windows: `npx.cmd --ignore-scripts gource-online@${version} ${windowsArgs}` });
+const npx = (version: string, unixArgs: string, windowsArgs: string) => {
+  const from = `--ignore-scripts gource-online@${plain('version', version, VERSION)}`;
+  return { unix: `npx ${from} ${unixArgs}`, windows: `npx.cmd ${from} ${windowsArgs}` };
+};
 
-/** Plays the project's history on this computer. */
+/** Plays the project's history on this computer. Like the others, it throws a TypeError for text the line cannot carry. */
 export function watchLines(version: string): Lines {
   const run = npx(version, '"$r"', '$r');
   return { unix: sh(`${FIND}; ${CLEAN} && ${run.unix}`), windows: `& { ${PS_FIND}; ${psClean(run.windows)} }` };
@@ -44,13 +55,13 @@ export function watchLines(version: string): Lines {
 
 /** Saves the project's history in Downloads under the project's name, shows it there, and says what to open next. */
 export function saveLines(version: string, next: NextStep): Lines {
-  const run = npx(version, '--output "$f" "$r"', '--output $f $r');
-  return { unix: sh(`${FIND}; ${FREE} && ${CLEAN} && ${run.unix} && { ${told(next)}; }`),
-    windows: `& { ${PS_FIND}; ${PS_FREE}; ${psClean(run.windows)}; ${psTold(next)} }` };
+  const run = npx(version, '--output "$f" "$r"', '--output $f $r'), step = checked(next);
+  return { unix: sh(`${FIND}; ${FREE} && ${CLEAN} && ${run.unix} && { ${told(step)}; }`),
+    windows: `& { ${PS_FIND}; ${PS_FREE}; ${psClean(run.windows)}; ${psTold(step)} }` };
 }
 
 /** The same file with Git alone, for a computer without Node.js. */
 export function gitLines(next: NextStep): Lines {
-  const log = (output: string) => shellLogCommand(output);
-  return { unix: sh(`${FIND}; ${FREE} && ${log('"$f"')} && { ${told(next)}; }`), windows: `& { ${PS_FIND}; ${PS_FREE}; ${log('$f')}; ${psTold(next)} }` };
+  const log = (output: string) => shellLogCommand(output), step = checked(next);
+  return { unix: sh(`${FIND}; ${FREE} && ${log('"$f"')} && { ${told(step)}; }`), windows: `& { ${PS_FIND}; ${PS_FREE}; ${log('$f')}; ${psTold(step)} }` };
 }

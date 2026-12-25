@@ -44,6 +44,13 @@ in the repository.
 Nothing here is Gource's code. `LOG_ARGS` states the arguments of the git command Gource runs
 (`formats/git.cpp`), so every producer of a log uses the same one.
 
+## Lines to paste
+
+`watchLines(version)`, `saveLines(version, next)` and `gitLines(next)` return a line for a person to paste into a terminal,
+for Unix shells and for PowerShell. The person runs it, so pass only text you wrote yourself. `version`, `next.say` and
+`next.url` may hold plain characters only: a quote, `$`, a backtick, a backslash or a line break throws a `TypeError`. A
+page's own address is not safe by itself: a browser keeps such characters in a host name.
+
 ## Analysis progress and resume
 
 `readActivityJob` remains compatible with responses without `analysis`. If present, that

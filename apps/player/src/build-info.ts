@@ -114,6 +114,12 @@ export function linkPreview(senders: readonly string[]): MetaTag[] {
   ];
 }
 
+/** Where a saved file can be opened: this player, or the public one from an insecure address or one with an unusual name.
+ *  A browser keeps characters such as `$` and `'` in a host name, and this goes into a line a person pastes. */
+export function openHere(origin: string): string {
+  return /^https:\/\/[a-z0-9.-]+(?::\d+)?$/.test(origin) ? `${origin}/` : 'https://viewer.gource.online/';
+}
+
 /** The line that plays a project on this computer, or null when the build has no version: never guess one. */
 export function npxCommand(windows: boolean, version: string = CLI_VERSION): string | null {
   return version ? watchLines(version)[windows ? 'windows' : 'unix'] : null;

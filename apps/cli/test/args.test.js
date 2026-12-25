@@ -33,10 +33,27 @@ test('mistakes are usage errors', () => {
     ['--output', ''],
     ['--output'],
     ['--frobnicate'],
-    ['a', 'b'], [''], ['  '],
+    [''], ['  '], ['a', ''], Array(51).fill('r'),
+    ['a', 'b', '--output', 'f'],
+    ['--since'], ['--since', ''], ['--since', '2026'], ['--since', '2026-1-1'], ['--since', '2026-02-30'], ['--until', '2026-13-01'],
+    ['--since', 'yesterday'], ['--since', '0026-01-01'], ['--since', '2026-01-02', '--until', '2026-01-01'],
+    ['pack', 'r', '--since', '2026-01-01'], ['pack', 'r', '--until', '2026-01-01'],
   ]) {
     assert.throws(() => parseOptions(argv), UsageError, argv.join(' '));
   }
+});
+
+test('several repositories, and a period for one or more', () => {
+  assert.deepEqual(parseOptions(['a', 'b', '--no-open']), { action: 'run', port: 0, open: false, output: null, repositories: ['a', 'b'] });
+  assert.equal(parseOptions(Array(50).fill('r')).repositories?.length, 50);
+  const one = parseOptions(['a', '--since', '2026-01-01']);
+  assert.equal(one.repository, 'a');
+  assert.deepEqual(one.period, { from: new Date(2026, 0, 1).getTime() / 1000, to: Infinity, words: 'from 2026-01-01' });
+  // Both days are included; one day alone is a period.
+  assert.deepEqual(parseOptions(['--since=2026-01-01', '--until=2026-01-01']).period, {
+    from: new Date(2026, 0, 1).getTime() / 1000, to: new Date(2026, 0, 2).getTime() / 1000, words: 'from 2026-01-01 to 2026-01-01',
+  });
+  assert.equal(parseOptions(['--until', '2025-12-31']).period?.words, 'up to 2025-12-31');
 });
 
 test('usage errors are in the command\'s words, not Node\'s', () => {
@@ -54,10 +71,14 @@ test('usage errors are in the command\'s words, not Node\'s', () => {
   assert.equal(message(['-x']), 'Unknown option "-x".');
   assert.equal(message(['--port']), '--port needs a number from 1 to 65535, such as --port 8080.');
   assert.equal(message(['--output']), '--output needs a file name, such as --output history.gitlog.');
+  assert.equal(message(['--since']), '--since needs a date, such as --since 2026-01-31.');
+  assert.equal(message(['--since', '01/02/2026']), '--since needs a date written as 2026-01-31, not "01/02/2026".');
+  assert.equal(message(['--since', '2026-02-01', '--until', '2026-01-01']), '--since 2026-02-01 is after --until 2026-01-01.');
+  assert.equal(message(Array(51).fill('r')), 'Pass at most 50 repositories, not 51.');
   assert.equal(message(['--help=1']), '--help does not take a value.');
   assert.equal(message(['--no-open=yes']), '--no-open does not take a value.');
   assert.equal(message(['--port', 'abc']), '--port must be a number from 1 to 65535, not "abc".');
-  for (const argv of [['--frobnicate'], ['--port'], ['dir'], ['--help=1']]) {
+  for (const argv of [['--frobnicate'], ['--port'], ['dir'], ['--help=1'], ['a', 'b', '--output', 'f'], ['pack', 'r', '--since', '2026-01-01'], ['']]) {
     // Printed as `gource-online: <first line>`, then the rest as it is.
     for (const line of `gource-online: ${message(argv)}`.split('\n')) assert.ok(line.length <= 80, line);
   }

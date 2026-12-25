@@ -65,13 +65,13 @@ in another local time zone. An agent adds `via=agent` on first entry. See the
 Go to your project folder in a terminal and paste this line as it is:
 
 ```sh
-sh -c 'r=$(git rev-parse --show-toplevel) || { echo "Go to your project folder first, then paste this again."; exit 1; }; d=$(mktemp -d) && cd "$d" && echo {} >package.json && npx --ignore-scripts gource-online@0.2.0-beta.13 "$r"'
+sh -c 'r=$(git rev-parse --show-toplevel) || { echo "Go to your project folder first, then paste this again."; exit 1; }; d=$(mktemp -d) && cd "$d" && echo {} >package.json && npx --ignore-scripts gource-online@0.2.0-beta.14 "$r"'
 ```
 
 <details><summary>Windows (PowerShell)</summary>
 
 ```powershell
-& { $c = git rev-parse --show-cdup; if (!$?) { 'Go to your project folder first, then paste this again.'; return }; $r = [IO.Path]::GetFullPath("$($PWD.ProviderPath)/$c").TrimEnd('\', '/'); $t = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid()); [void](New-Item $t -ItemType Directory -ErrorAction Stop); Push-Location -LiteralPath $t -ErrorAction Stop; try { '{}' | Set-Content package.json -ErrorAction Stop; npx.cmd --ignore-scripts gource-online@0.2.0-beta.13 $r } finally { Pop-Location } }
+& { $c = git rev-parse --show-cdup; if (!$?) { 'Go to your project folder first, then paste this again.'; return }; $r = [IO.Path]::GetFullPath("$($PWD.ProviderPath)/$c").TrimEnd('\', '/'); $t = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid()); [void](New-Item $t -ItemType Directory -ErrorAction Stop); Push-Location -LiteralPath $t -ErrorAction Stop; try { '{}' | Set-Content package.json -ErrorAction Stop; npx.cmd --ignore-scripts gource-online@0.2.0-beta.14 $r } finally { Pop-Location } }
 ```
 
 </details>

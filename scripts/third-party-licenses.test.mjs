@@ -3,7 +3,7 @@
 //   node --test scripts/third-party-licenses.test.mjs
 
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -54,8 +54,9 @@ test('an unknown root is an error, not an empty list', () => {
   assert.throws(() => closure(metadata, ['nope']), /no workspace package named nope/);
 });
 
-test('licence files are found case-insensitively and in a stable order', () => {
+test('licence files are found case-insensitively and in a stable order', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'tpl-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   writeFileSync(join(dir, 'LICENSE-MIT'), 'mit text');
   writeFileSync(join(dir, 'license-apache'), 'apache text');
   writeFileSync(join(dir, 'COPYING'), 'copying text');

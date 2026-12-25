@@ -11,9 +11,9 @@
 //   E2E_CLI=1 pnpm -C apps/player exec playwright test tests/cli-real.spec.ts
 
 import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import { expect, test, type Page } from '@playwright/test';
 
@@ -193,4 +193,6 @@ test('npx gource-online plays and records the checkout in the real engine, on it
   expect(['0', 'SIGINT'], output.text).toContain(ended);
   // The server stopped with it.
   await expect(fetch(`${origin}/`)).rejects.toThrow();
+  // Kept when the test fails, to look into.
+  for (const dir of [dirname(repo), cwd]) rmSync(dir, { recursive: true, force: true });
 });

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // @ts-check
 
-// The local server: the bundled player (apps/player) and one repository's
-// history, on 127.0.0.1 only.
+// The local server: the bundled player (apps/player) and one history (of one
+// repository, or of several together), on 127.0.0.1 only.
 //
 // - The history is served at an unguessable path (`/<token>/<name>.gitlog`),
 //   so other accounts on a shared machine cannot read it from the port.
@@ -57,7 +57,7 @@ const TYPES = {
  * @typedef {object} ServeOptions
  * @property {string} dist     the built player (apps/player/dist)
  * @property {Buffer[]} log    the history, as read from git
- * @property {string} name     the repository's folder name (the log's file name)
+ * @property {string} name     what is played: the log's file name and the player's title
  * @property {number} [port]   0 or absent: any free port
  */
 

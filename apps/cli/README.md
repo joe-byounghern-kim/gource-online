@@ -6,13 +6,13 @@ Watch your git repository's history grow, commit by commit, in your browser:
 Go to your project folder in a terminal and paste this line as it is:
 
 ```sh
-sh -c 'r=$(git rev-parse --show-toplevel) || { echo "Go to your project folder first, then paste this again."; exit 1; }; d=$(mktemp -d) && cd "$d" && echo {} >package.json && npx --ignore-scripts gource-online@0.2.0-beta.13 "$r"'
+sh -c 'r=$(git rev-parse --show-toplevel) || { echo "Go to your project folder first, then paste this again."; exit 1; }; d=$(mktemp -d) && cd "$d" && echo {} >package.json && npx --ignore-scripts gource-online@0.2.0-beta.14 "$r"'
 ```
 
 <details><summary>Windows (PowerShell)</summary>
 
 ```powershell
-& { $c = git rev-parse --show-cdup; if (!$?) { 'Go to your project folder first, then paste this again.'; return }; $r = [IO.Path]::GetFullPath("$($PWD.ProviderPath)/$c").TrimEnd('\', '/'); $t = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid()); [void](New-Item $t -ItemType Directory -ErrorAction Stop); Push-Location -LiteralPath $t -ErrorAction Stop; try { '{}' | Set-Content package.json -ErrorAction Stop; npx.cmd --ignore-scripts gource-online@0.2.0-beta.13 $r } finally { Pop-Location } }
+& { $c = git rev-parse --show-cdup; if (!$?) { 'Go to your project folder first, then paste this again.'; return }; $r = [IO.Path]::GetFullPath("$($PWD.ProviderPath)/$c").TrimEnd('\', '/'); $t = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid()); [void](New-Item $t -ItemType Directory -ErrorAction Stop); Push-Location -LiteralPath $t -ErrorAction Stop; try { '{}' | Set-Content package.json -ErrorAction Stop; npx.cmd --ignore-scripts gource-online@0.2.0-beta.14 $r } finally { Pop-Location } }
 ```
 
 </details>
@@ -43,7 +43,7 @@ read, a green dot while the server runs:
 
 ```
 
-  ◆ Gource Online 0.2.0-beta.13
+  ◆ Gource Online 0.2.0-beta.14
 
   Your history stays on this computer.
   • Git reads commit metadata and may use configuration and .mailmap.
@@ -78,7 +78,7 @@ codes to piped output. Every link and saved path is alone on its line, without c
 links (iTerm2, VS Code, WezTerm, Ghostty, kitty, Windows Terminal, Orca, VTE) also get it as a link (OSC 8).
 
 ```
-gource-online 0.2.0-beta.13
+gource-online 0.2.0-beta.14
 
 Your history stays on this computer.
   - Git reads commit metadata and may use configuration and .mailmap.
@@ -157,14 +157,16 @@ Emails and trailers are only used to recognise AI agents in the browser; they ar
 
 ## Options
 
-`gource-online [options] [repository]` accepts an absolute or relative checkout path
-(including a subdirectory). With no path it uses the current directory. Relative output paths
+`gource-online [options] [repository]...` accepts absolute or relative checkout paths
+(including a subdirectory), up to 50. With no path it uses the current directory. Relative output paths
 resolve from there too. Keep the file out of every repository and synced folder.
 
 ```
+--since <date>     Only commits from this day on, such as 2026-01-01
+--until <date>     Only commits up to this day, the day included
 --port <n>         Port on 127.0.0.1 (default: any free port)
 --no-open          Print the link instead of opening the browser
---output <file>    Save the history to <file> and exit
+--output <file>    Save the history of one repository to <file> and exit
 --force            Replace <file> if it is already there
 -h, --help         Show this help
 -v, --version      Show the version (only the version, for scripts)
@@ -172,11 +174,40 @@ resolve from there too. Keep the file out of every repository and synced folder.
 
 `--help` also shows examples.
 
+`--since` and `--until` take a day as `2026-01-31` and go with one repository or several. A day runs from midnight to
+midnight in this computer's time zone, which the command prints, and a commit belongs to the day it was committed. The
+command reads the whole history and keeps only the commits of those days. When there are none it says so and exits
+with status 1.
+
 On a machine reached over SSH, forward the port it prints
 (`ssh -L <port>:127.0.0.1:<port> <host>`) and open the link on your computer, or make a
 file with `--output history.gitlog` and open that.
 
 Needs Node.js 18.18 or later and git.
+
+## Several repositories together
+
+```
+gource-online ../app ../api --since 2026-01-01
+```
+
+This plays up to 50 repositories as one history, each under a folder with its name, with no file to save or open. When
+two have the same name, the later one is numbered (`/api-2/`); the command prints each repository's path with its folder.
+
+It reads each repository with the Git command shown under "Pack for upload", so the log holds less than
+one repository's does (a name `pack` would number, such as one with an email in it, plays as `author-<n>`), and serves it as described above: on `127.0.0.1`, at a random path. Before reading, it prints:
+
+```
+Your history stays on this computer.
+  - Git reads commit metadata and may use configuration and .mailmap.
+  - The log keeps author names, times, actions, file paths and AI co-author marks.
+  - It leaves out emails, subjects, commit hashes and source file contents.
+  - Shows the log in your browser from 127.0.0.1. Nothing is uploaded.
+```
+
+A repository with no commits, or none in the period, is named and left out. A path that is no repository, or a history
+Git cannot read, stops the command with status 1 before anything plays, so a replay never misses a project unnoticed. A
+repository listed twice is a usage mistake (status 2). To save several in one file, use `pack`.
 
 ## Pack for upload
 

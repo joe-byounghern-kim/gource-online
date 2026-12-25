@@ -27,26 +27,40 @@ export function outsideProject(file, root, platform = process.platform) {
   return path.isAbsolute(rel) || rel === '..' || rel.startsWith('..' + path.sep);
 }
 
-/** @param {string} name @param {string} folder */
-export function resolveTool(name, folder) {
-  let root;
+/**
+ * @param {string} name
+ * @param {string} folder
+ * @param {string[]} [others]  more projects it must not come from; one that is not there is passed over
+ */
+export function resolveTool(name, folder, others = []) {
+  /** @type {string[]} */
+  let roots;
   try {
-    root = boundary(realpathSync(folder));
+    roots = [boundary(realpathSync(folder))];
   } catch {
     return null;
   }
+  for (const other of others) {
+    try {
+      roots.push(boundary(realpathSync(other)));
+    } catch {
+      // Not there, so nothing in it to run.
+    }
+  }
+  roots = [...new Set(roots)];
+  const outside = (/** @type {string} */ path) => roots.every((root) => outsideProject(path, root));
   const program = process.platform === 'win32' ? name + '.exe' : name;
   const dirs = new Set();
   let file;
   for (const entry of (process.env.PATH ?? '').split(delimiter)) {
-    if (!outsideProject(entry, root)) continue;
+    if (!outside(entry)) continue;
     try {
       const dir = realpathSync(entry);
-      if (!outsideProject(dir, root) || dir.includes(delimiter) || !statSync(dir).isDirectory()) continue;
+      if (!outside(dir) || dir.includes(delimiter) || !statSync(dir).isDirectory()) continue;
       dirs.add(dir);
       if (file) continue;
       const target = realpathSync(join(dir, program));
-      if (!outsideProject(target, root) || !statSync(target).isFile()) continue;
+      if (!outside(target) || !statSync(target).isFile()) continue;
       accessSync(target, constants.X_OK);
       file = target;
     } catch {

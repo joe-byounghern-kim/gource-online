@@ -2,7 +2,7 @@
 
 import { expect, test } from '@playwright/test';
 
-import { buildSourceRef, CLI_VERSION, hostedSite, hostedSiteUrl, linkPreview, npxCommand, PUBLIC_REPO_URL, REPO_URL, SHARE_IMAGE, SOURCE_REF, sourceUrl } from '../../src/build-info';
+import { buildSourceRef, CLI_VERSION, hostedSite, hostedSiteUrl, linkPreview, npxCommand, openHere, PUBLIC_REPO_URL, REPO_URL, SHARE_IMAGE, SOURCE_REF, sourceUrl } from '../../src/build-info';
 
 const PUBLIC = 'https://github.com/joe-byounghern-kim/gource-online';
 
@@ -99,4 +99,11 @@ test('the npx command is pinned to the build\'s version, with no floating fallba
   expect(npxCommand(false, '0.2.0-beta.2')).toContain('npx --ignore-scripts gource-online@0.2.0-beta.2 "$r"');
   expect(npxCommand(true, '0.2.0-beta.2')).toContain('npx.cmd --ignore-scripts gource-online@0.2.0-beta.2 $r');
   expect(npxCommand(false)).toBeNull();
+});
+
+test('the address in a pasted line is this player\'s own only when it is a plain https one', () => {
+  expect(openHere('https://player.example')).toBe('https://player.example/');
+  expect(openHere('https://player.example:8443')).toBe('https://player.example:8443/');
+  const strange = ["https://a'$(id)'.example.com", 'https://a"b.example.com', 'https://a`id`.example.com'].map((url) => new URL(url).origin);
+  for (const origin of [...strange, 'http://127.0.0.1:4390', 'null']) expect(openHere(origin)).toBe('https://viewer.gource.online/');
 });

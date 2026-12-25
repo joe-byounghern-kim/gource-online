@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // @ts-check
 
-// Read the selected checkout's history, serve it with the bundled web app on 127.0.0.1 and open the
+// Read the history of the selected checkouts, serve it with the bundled web app on 127.0.0.1 and open the
 // browser on it. Runs until Ctrl+C.
 
 import { existsSync } from 'node:fs';
@@ -10,9 +10,9 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { UsageError, parseOptions, usage, version } from './args.js';
-import { GitError, findRepository, readHistory } from './git.js';
+import { GitError, findRepository, notInPeriod, readHistory, zone } from './git.js';
 import { freeDownload, saveFlag, wouldReplace } from './file.js';
-import { defaultLabel, readPack, writeUpload } from './pack.js';
+import { defaultLabel, distinctLabels, readPack, uploadText, writeUpload } from './pack.js';
 import { isRemoteShell, openBrowser, showFile } from './open.js';
 import { count, failure, reporter, size } from './report.js';
 import { shown } from './style.js';
@@ -27,8 +27,8 @@ import { startServer } from './server.js';
  * @property {NodeJS.Platform} platform
  * @property {string} [home]              whose Downloads takes a packed file (default: the user's)
  * @property {string} dist                 the bundled player (apps/player/dist)
- * @property {(url: string, root: string) => Promise<boolean>} open
- * @property {(file: string, root: string) => Promise<boolean>} [show]  shows a saved file in Finder
+ * @property {(url: string, root: string, others?: string[]) => Promise<boolean>} open
+ * @property {(file: string, root: string, others?: string[]) => Promise<boolean>} [show]  shows a saved file in Finder
  * @property {typeof readHistory} read
  * @property {() => Promise<Stop> & { echoed?(): Promise<void> }} stopped starts listening for Ctrl+C; resolves with the
  *   signal when the user stops the command. `echoed()` resolves once a repeat of that signal would no longer be an echo.
@@ -143,6 +143,30 @@ export function privacyNotice(saving) {
 }
 
 /**
+ * What watching several repositories reads and shows, printed before reading them. Every line is true of the code
+ * (README.md, "Several repositories together"; test/readme.test.js checks it).
+ * @returns {string[]}
+ */
+export function togetherNotice() {
+  return [
+    'Your history stays on this computer.',
+    '  - Git reads commit metadata and may use configuration and .mailmap.',
+    '  - The log keeps author names, times, actions, file paths and AI co-author marks.',
+    '  - It leaves out emails, subjects, commit hashes and source file contents.',
+    '  - Shows the log in your browser from 127.0.0.1. Nothing is uploaded.',
+  ];
+}
+
+/**
+ * The notice with the period, when there is one.
+ * @param {string[]} notice
+ * @param {import('./period.js').Period} [period]
+ */
+function withPeriod(notice, period) {
+  return period ? [...notice, `  - Only commits ${period.words}, in this computer's time zone (${zone()}).`] : notice;
+}
+
+/**
  * What `pack` reads and writes, printed before reading the histories. Every line is true of the code (README.md,
  * "Pack for upload"; test/readme.test.js checks it).
  * @returns {string[]}
@@ -192,6 +216,7 @@ export async function main(argv, overrides = {}) {
   if (options.action === 'pack') {
     return pack(options, io, report, fail, stopped, () => signal);
   }
+  if (options.repositories) return together(options, options.repositories, io, report, fail, stopped, () => signal);
   const output = options.output === null ? null : resolve(io.cwd, options.output);
   if (output !== null && !options.force && wouldReplace(output)) {
     fail(replaces(output));
@@ -204,10 +229,10 @@ export async function main(argv, overrides = {}) {
   try {
     repo = findRepository(resolve(io.cwd, options.repository ?? '.'));
     report.intro(version());
-    report.privacy(privacyNotice(options.output !== null));
+    report.privacy(withPeriod(privacyNotice(options.output !== null), options.period));
     reading = report.reading(repo.root);
     const stop = new AbortController();
-    const read = io.read(repo.root, reading.progress, stop.signal, repo.tool);
+    const read = io.read(repo.root, reading.progress, stop.signal, repo.tool, options.period);
     const first = await Promise.race([read, stopped.then(() => null)]);
     if (first === null) {
       // Git ends with the signal it is sent. Its rejection is handled by the race above, and is nobody's to report.
@@ -245,14 +270,29 @@ export async function main(argv, overrides = {}) {
     report.saved(file);
     return 0;
   }
+  return serve(history.chunks, repo.name, [repo.root], options, io, report, fail, stopped);
+}
 
+/**
+ * Serves the log with the player until Ctrl+C.
+ * @param {Buffer[]} log
+ * @param {string} name
+ * @param {string[]} roots  the repositories it is from
+ * @param {import('./args.js').Options} options
+ * @param {Io} io
+ * @param {import('./report.js').Report} report
+ * @param {(message: string) => void} fail
+ * @param {ReturnType<Io['stopped']>} stopped
+ * @returns {Promise<number>}
+ */
+async function serve(log, name, roots, options, io, report, fail, stopped) {
   if (!existsSync(resolve(io.dist, 'index.html'))) {
     fail(`the player is missing from this package (${shown(io.dist)}).\nIf you built the package from source, run scripts/build-cli.sh first.`);
     return 1;
   }
   let server;
   try {
-    server = await startServer({ dist: io.dist, log: history.chunks, name: repo.name, port: options.port });
+    server = await startServer({ dist: io.dist, log, name, port: options.port });
   } catch (err) {
     const code = /** @type {{ code?: string }} */ (err).code;
     if (code === 'EADDRINUSE') {
@@ -268,7 +308,7 @@ export async function main(argv, overrides = {}) {
 
   // The link on its own line and never styled, in a terminal or not: scripts and tests read it.
   // The hosted site is a plain line only (D18): the command makes no request, the page shows no link.
-  const how = isRemoteShell(io.env) ? 'ssh' : options.open && (await io.open(server.url, repo.root)) ? 'opened' : 'link';
+  const how = isRemoteShell(io.env) ? 'ssh' : options.open && (await io.open(server.url, roots[0], roots.slice(1))) ? 'opened' : 'link';
   report.serving(server, how, HOSTED);
 
   await stopped;
@@ -278,6 +318,102 @@ export async function main(argv, overrides = {}) {
   await stopped.echoed?.();
   return 0;
 }
+
+/**
+ * `gource-online <repository> <repository>...`: reads each, then plays them as one, each under its own folder.
+ * A folder that is no repository, or one git cannot read, ends it: a replay that misses a project must not pass for
+ * the whole. One with nothing to show (no commits, or none in the period) is named and left out.
+ * @param {import('./args.js').Options} options
+ * @param {string[]} given
+ * @param {Io} io
+ * @param {import('./report.js').Report} report
+ * @param {(message: string) => void} fail
+ * @param {ReturnType<Io['stopped']>} stopped
+ * @param {() => Stop | null} heard
+ * @returns {Promise<number>}
+ */
+async function together(options, given, io, report, fail, stopped, heard) {
+  const paths = given.map((path) => resolve(io.cwd, path));
+  /** @type {ReturnType<typeof findRepository>[]} */
+  const repos = [];
+  /** @type {GitError[]} */
+  const wrong = [];
+  /** @param {GitError} err */
+  const interrupted = (err) => {
+    io.interrupted(heard() ?? (err.signal === 'SIGTERM' ? 'SIGTERM' : 'SIGINT'));
+    return INTERRUPTED;
+  };
+  for (const path of paths) {
+    try {
+      const repo = findRepository(path, paths);
+      if (repos.some((r) => r.root === repo.root)) {
+        fail(`${shown(repo.root)} is listed twice.\nPass each repository once.`);
+        return 2;
+      }
+      repos.push(repo);
+    } catch (err) {
+      if (!(err instanceof GitError)) throw err;
+      if (err.code === 'stopped') return interrupted(err);
+      wrong.push(err);
+      if (err.code === 'git_missing') break;
+    }
+  }
+  if (wrong.length === 1) {
+    fail(wrong[0].message);
+    return 1;
+  }
+  if (wrong.length > 1) {
+    fail(`${wrong.length} of the ${paths.length} folders cannot be read:\n${wrong.map((err) => `  ${err.message.split('\n')[0]}`).join('\n')}\nCorrect or leave out these paths.`);
+    return 1;
+  }
+
+  report.intro(version());
+  report.privacy(withPeriod(togetherNotice(), options.period));
+  const labels = distinctLabels(repos.map((repo) => repo.root));
+  /** @type {import('./pack.js').Packed[]} */
+  const played = [];
+  for (const [i, repo] of repos.entries()) {
+    const reading = report.reading(repo.root);
+    const stop = new AbortController();
+    try {
+      const read = readPack(repo.root, labels[i], reading.progress, stop.signal, repo.tool, options.period);
+      const packed = await Promise.race([read, stopped.then(() => null)]);
+      if (packed === null) {
+        stop.abort();
+        read.catch(() => {});
+        throw new GitError('stopped', '');
+      }
+      if (packed.lines > 0) played.push(packed);
+      reading.done(packed.lines > 0 ? underLabel(packed) : `Left out: no file changes${options.period ? ` ${options.period.words}` : ''}`);
+    } catch (err) {
+      if (err instanceof GitError && err.code === 'no_commits') {
+        reading.done('Left out: no commits yet');
+        continue;
+      }
+      reading.failed();
+      if (!(err instanceof GitError)) throw err;
+      if (err.code === 'stopped') {
+        report.stopped();
+        return interrupted(err);
+      }
+      fail(`${shown(repo.root)} could not be read, so nothing is played.\n${err.message}\nLeave it out to watch the others.`);
+      return 1;
+    }
+  }
+  if (played.length === 0) {
+    fail(options.period ? notInPeriod(options.period, 'file changes').message : 'There is nothing to watch: the repositories have no file changes.');
+    return 1;
+  }
+  const omitted = played.reduce((n, p) => n + p.omitted, 0);
+  if (omitted > 0) report.note(`Left out: ${count(omitted)} file ${omitted === 1 ? 'change' : 'changes'} whose path the log cannot carry`);
+  const name = played.length === 1 ? played[0].label : `${played[0].label} and ${played.length - 1} more`;
+  const log = Array.from(uploadText(played), (text) => Buffer.from(text));
+  return serve(log, name, repos.map((repo) => repo.root), options, io, report, fail, stopped);
+}
+
+/** @param {import('./pack.js').Packed} packed */
+const underLabel = ({ headers, lines, label }) =>
+  `${headers === 1 ? '1 commit' : `${count(headers)} commits`}, ${count(lines)} ${lines === 1 ? 'line' : 'lines'} under /${label}/`;
 
 /** @param {string} file */
 const replaces = (file) => `${shown(file)} already exists.\nChoose another name with --output, or add --force to replace it.`;
@@ -304,7 +440,7 @@ async function pack(options, io, report, fail, stopped, heard) {
   const repos = [];
   try {
     for (const [i, path] of paths.entries()) {
-      const repo = findRepository(resolve(io.cwd, path));
+      const repo = findRepository(resolve(io.cwd, path), paths.map((other) => resolve(io.cwd, other)));
       const twice = repos.find((r) => r.root === repo.root);
       if (twice) {
         fail(`${shown(repo.root)} is listed twice.\nPass each repository once.`);
@@ -346,7 +482,7 @@ async function pack(options, io, report, fail, stopped, heard) {
         throw new GitError('stopped', '');
       }
       packed.push(first);
-      reading.done(`${first.headers === 1 ? '1 commit' : `${count(first.headers)} commits`}, ${count(first.lines)} ${first.lines === 1 ? 'line' : 'lines'} under /${first.label}/`);
+      reading.done(underLabel(first));
       reading = null;
     }
   } catch (err) {
@@ -401,7 +537,7 @@ async function pack(options, io, report, fail, stopped, heard) {
     omitted: packed.reduce((n, p) => n + p.omitted, 0),
   });
   // Someone at a Mac who let the command choose the place sees the file there, ready to drag. A script does not.
-  if (chosen === null && io.platform === 'darwin' && io.out.isTTY && !isRemoteShell(io.env)) await (io.show ?? showFile)(file, repos[0].root);
+  if (chosen === null && io.platform === 'darwin' && io.out.isTTY && !isRemoteShell(io.env)) await (io.show ?? showFile)(file, repos[0].root, repos.slice(1).map((repo) => repo.root));
   return 0;
 }
 

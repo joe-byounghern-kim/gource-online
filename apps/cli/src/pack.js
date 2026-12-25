@@ -16,6 +16,7 @@ import { aiField, classifyMeta } from './ai.js';
 import { MAX_PACK, labelProblem } from './args.js';
 import { claimName } from './file.js';
 import { GitError, noCommits, runLog } from './git.js';
+import { within } from './period.js';
 
 /** The upload file format this command writes. */
 export const UPLOAD_VERSION = 1;
@@ -83,6 +84,25 @@ export function defaultLabel(root) {
 }
 
 /**
+ * A label for each repository, in order: its default one, numbered (`api-2`) when an earlier one has it. No number
+ * takes a name another repository has by itself.
+ * @param {string[]} roots
+ */
+export function distinctLabels(roots) {
+  const wanted = roots.map(defaultLabel);
+  const taken = new Set(wanted.map((label) => label.toLowerCase()));
+  const used = new Set();
+  return wanted.map((label) => {
+    let own = label;
+    for (let n = 2; used.has(own.toLowerCase()) || (own !== label && taken.has(own.toLowerCase())); n++) {
+      own = `${label.slice(0, 64 - `-${n}`.length)}-${n}`;
+    }
+    used.add(own.toLowerCase());
+    return own;
+  });
+}
+
+/**
  * Whether an author name is written as `author-<n>` instead: a name with `@`, `|`, `%`, `/` or `\\`, a control,
  * separator or bidirectional character, token-shaped text, white space (JavaScript's `trim` set) at either end, or
  * more than 128 UTF-16 code units; an empty one; or a reserved form (`self`, `contributor-…`, `unknown-…`,
@@ -119,7 +139,7 @@ export function needsNumber(name) {
  * @property {string} root
  * @property {Commit[]} commits  commits with at least one line, in git's order
  * @property {number} lines
- * @property {number} headers  commits git printed, merges and empty ones included
+ * @property {number} headers  commits git printed, merges and empty ones included, in the period if there is one
  * @property {number} omitted  file changes left out: their path cannot be carried
  */
 
@@ -131,9 +151,12 @@ export function needsNumber(name) {
  * commits. A merge has no entries; its header is followed by the next header.
  */
 export class PackParser {
-  /** @param {string} label */
-  constructor(label) {
+  /** @param {string} label @param {import('./period.js').Period} [period] keeps only its commits */
+  constructor(label, period) {
     this.label = label;
+    this.period = period;
+    /** Commits read, in the period or not. */
+    this.seen = 0;
     /** @type {Commit[]} */
     this.commits = [];
     this.headers = 0;
@@ -186,7 +209,7 @@ export class PackParser {
       return;
     }
     if (text.startsWith(':')) {
-      if (this.commit === null && this.headers === 0) this.#broken('an entry before any commit');
+      if (this.commit === null && this.seen === 0) this.#broken('an entry before any commit');
       this.kind = status(text) ?? this.#broken('an entry it does not know');
       return;
     }
@@ -209,14 +232,16 @@ export class PackParser {
     lines.push(bytes.subarray(start));
     if (lines.length !== 7 && lines.length !== 8) this.#broken('a commit header it does not know');
     const [user, time, an, ae, cn, ce, trailers, first] = lines;
-    this.headers++;
+    this.seen++;
     const name = this.decoder.decode(user.subarray(USER.length));
     const sep = Buffer.of(0x1f);
     const credits = classifyMeta(Buffer.concat([an, sep, ae, sep, cn, sep, ce, sep, trailers]), name);
     const clock = this.decoder.decode(time);
     const seconds = /^[0-9]{1,15}$/.test(clock) ? Number(clock) : 0;
+    const included = this.period === undefined || (seconds > 0 && within(this.period, seconds));
+    if (included) this.headers++;
     // Gource skips a commit without a time.
-    this.commit = seconds > 0 ? { time: seconds, name, ai: credits ? aiField(withoutTokens(credits)) : '', files: [] } : null;
+    this.commit = included && seconds > 0 ? { time: seconds, name, ai: credits ? aiField(withoutTokens(credits)) : '', files: [] } : null;
     if (first !== undefined) {
       this.kind = status(this.decoder.decode(first)) ?? this.#broken('an entry it does not know');
     }
@@ -282,16 +307,17 @@ function status(text) {
 }
 
 /**
- * Reads one repository's history for an upload file.
+ * Reads one repository's history for an upload file, or to be watched with others.
  * @param {string} root
  * @param {string} label
  * @param {(commits: number, bytes: number) => void} [progress]
  * @param {AbortSignal} [stop]
  * @param {Parameters<typeof runLog>[4]} [tool]
- * @returns {Promise<Packed>}
+ * @param {import('./period.js').Period} [period]
+ * @returns {Promise<Packed>}  with a period, `headers` is 0 when no commit is in it
  */
-export async function readPack(root, label, progress, stop, tool) {
-  const parser = new PackParser(label);
+export async function readPack(root, label, progress, stop, tool, period) {
+  const parser = new PackParser(label, period);
   let bytes = 0;
   await runLog(root, PACK_ARGS, (chunk) => {
     bytes += chunk.length;
@@ -299,7 +325,7 @@ export async function readPack(root, label, progress, stop, tool) {
     progress?.(parser.headers, bytes);
   }, stop, tool);
   parser.finish();
-  if (parser.headers === 0) throw noCommits();
+  if (parser.seen === 0) throw noCommits();
   return { label, root, commits: parser.commits, lines: parser.lines, headers: parser.headers, omitted: parser.omitted };
 }
 

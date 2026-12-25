@@ -2,13 +2,30 @@
 // @ts-check
 
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-/** A fresh temporary folder. */
+/** @type {string[]} */
+const tempDirs = [];
+
+/** A fresh temporary folder, removed when this test file's process exits. */
 export function tempDir() {
-  return mkdtempSync(join(tmpdir(), 'gource-online-test-'));
+  if (tempDirs.length === 0) process.once('exit', removeTempDirs);
+  const dir = mkdtempSync(join(tmpdir(), 'gource-online-test-'));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function removeTempDirs() {
+  for (const dir of tempDirs) {
+    // A folder that cannot be removed must not fail the tests.
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+    } catch {
+      // Left for the system.
+    }
+  }
 }
 
 /**
