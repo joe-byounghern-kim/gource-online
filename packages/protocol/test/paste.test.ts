@@ -116,3 +116,17 @@ test('both READMEs show the line the code makes, at this version', () => {
   const { version } = JSON.parse(read('apps/cli/package.json')) as { version: string };
   for (const readme of ['README.md', 'apps/cli/README.md']) for (const line of Object.values(watchLines(version))) expect(read(readme)).toContain(`\n${line}\n`);
 });
+
+test('text a line cannot carry is refused, never written into it', () => {
+  for (const bad of ['$(id)', '`id`', '"; id; "', "'; id; '", 'a\\', 'a\nid', '\u2019; id', '']) {
+    expect(() => watchLines(`1.2.3${bad || '\n'}`), JSON.stringify(bad)).toThrow(TypeError);
+    expect(() => saveLines(`1.2.3${bad || '\n'}`, NEXT), JSON.stringify(bad)).toThrow(TypeError);
+    for (const of of [gitLines, (next: typeof NEXT) => saveLines(VERSION, next)]) {
+      expect(() => of({ ...NEXT, say: bad }), JSON.stringify(bad)).toThrow(TypeError);
+      expect(() => of({ ...NEXT, url: `https://example.test/${bad || '\n'}` }), JSON.stringify(bad)).toThrow(TypeError);
+    }
+  }
+  // A browser allows these in a host name, so a page's own address is checked too.
+  expect(() => gitLines({ ...NEXT, url: `${new URL('https://a$(id).example.test/').origin}/` })).toThrow(TypeError);
+  expect(() => gitLines({ ...NEXT, url: 'javascript:alert(1)' })).toThrow(TypeError);
+});

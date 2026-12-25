@@ -13,7 +13,8 @@ The command runs on the person's computer, makes no network request and uploads 
 gource-online pack [<repository>]... [--output <file>] [--force] [--label <name>]... [--anonymize]
 ```
 
-- Up to 50 repository paths; none means the current project. Playback (`gource-online [repository]`) still takes one.
+- Up to 50 repository paths; none means the current project. Playback (`gource-online [repository]...`)
+  takes as many, and serves this format on this computer when it is given more than one.
 - `--output` names the file. Without it the file goes to the Downloads folder as `<name>.upload.log`, under a name that
   is not taken. A file that is already there is replaced only with `--output` and `--force`.
 - `--label`, given once per repository in the same order, names the folder that repository's lines go under. Without

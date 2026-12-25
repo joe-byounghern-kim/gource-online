@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -359,8 +359,6 @@ test('pack options', () => {
   ]) {
     assert.throws(() => parseOptions(argv), UsageError, argv.join(' '));
   }
-  // Watching keeps its single path.
-  assert.throws(() => parseOptions(['a', 'b']), /at most one/);
   assert.equal(parseOptions(['./pack']).repository, './pack');
 });
 
@@ -445,6 +443,13 @@ test('pack shows the file it placed in Finder, only for a person at a Mac', asyn
   await go({ env: { SSH_TTY: '/dev/ttys1' } });
   await go({}, '--output', join(home, 'mine.log'));
   assert.equal(seen.length, 1);
+  // The opener must not come from any packed repository, not only the first.
+  const other = repo('other');
+  commit(other, { name: 'A', email: 'a@x.io', time: 1, files: { f: '1' } });
+  /** @type {string[][]} */
+  const roots = [];
+  await go({ show: async (/** @type {string} */ _, /** @type {string} */ root, /** @type {string[]} */ others) => Boolean(roots.push([root, ...others])) }, dir, other);
+  assert.deepEqual(roots.map((r) => r.map((p) => basename(p))), [['shown', 'other']]);
 });
 
 test('Ctrl+C while it reads stops it before any file is written', async () => {
@@ -549,7 +554,8 @@ test('a file that cannot be written whole leaves nothing behind and fails', { sk
   writeFileSync(join(cwd, 'upload.log'), 'good old file\n');
   // A file size limit of 512 bytes: the operating system refuses the rest of the write.
   const res = await new Promise((done) => {
-    execFile('sh', ['-c', 'ulimit -f 1 && exec "$0" "$@"', process.execPath, BIN, 'pack', dir, '--output', 'upload.log', '--force'], { cwd }, (err, stdout, stderr) => {
+    const env = { ...process.env, NODE: process.execPath, BIN, REPO: dir };
+    execFile('sh', ['-c', 'ulimit -f 1 && exec "$NODE" "$BIN" pack "$REPO" --output upload.log --force'], { cwd, env }, (err, stdout, stderr) => {
       done({ status: err ? Number(err.code ?? 1) : 0, stdout, stderr });
     });
   });

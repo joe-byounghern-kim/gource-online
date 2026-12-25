@@ -37,29 +37,32 @@ export function isRemoteShell(env = process.env) {
  * Starts the browser; resolves to whether the command could be started.
  * @param {string} url
  * @param {string} root
+ * @param {string[]} [others]  the other repositories watched with it
  * @returns {Promise<boolean>}
  */
-export function openBrowser(url, root) {
+export function openBrowser(url, root, others) {
   const command = openCommand(url);
-  return command ? start(command, root) : Promise.resolve(false);
+  return command ? start(command, root, others) : Promise.resolve(false);
 }
 
 /**
  * Shows a file in Finder; resolves to whether it could.
  * @param {string} file
  * @param {string} root
+ * @param {string[]} [others]  the other repositories packed with it
  */
-export function showFile(file, root) {
-  return start(['open', ['-R', file]], root);
+export function showFile(file, root, others) {
+  return start(['open', ['-R', file]], root, others);
 }
 
 /**
  * @param {[string, string[]]} command
  * @param {string} root
+ * @param {string[]} [others]
  * @returns {Promise<boolean>}
  */
-function start(command, root) {
-  const tool = resolveTool(command[0], root);
+function start(command, root, others) {
+  const tool = resolveTool(command[0], root, others);
   if (!tool) return Promise.resolve(false);
   return new Promise((done) => {
     const child = spawn(tool.file, command[1], { cwd: tool.cwd, env: tool.env, stdio: 'ignore', detached: true });

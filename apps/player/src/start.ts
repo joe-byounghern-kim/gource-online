@@ -7,14 +7,14 @@
 // own, so the player's CSP holds.
 
 import { gitLines } from '@gource-online/protocol';
-import { npxCommand, PUBLIC_REPO_URL } from './build-info';
+import { npxCommand, openHere, PUBLIC_REPO_URL } from './build-info';
 import { h, icon } from './dom';
 
 /** Gource itself, by Andrew Caudwell: what this player is a port of. */
 const GOURCE_REPO_URL = 'https://github.com/acaudwell/Gource';
 
-/** What the saved file is for: this player, or the public one when it runs from a local or insecure address. */
-const NEXT = { say: 'Open it here:', url: location.protocol === 'https:' ? `${location.origin}/` : 'https://viewer.gource.online/' };
+/** What the saved file is for. */
+const NEXT = { say: 'Open it here:', url: openHere(location.origin) };
 
 export interface StartScreenOptions {
   /** The hosted site's origin (build-info.ts `hostedSiteUrl`). */

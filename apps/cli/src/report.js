@@ -37,6 +37,7 @@ import { linker, shown, style, useColor, useLinks, useUnicode } from './style.js
  * @property {(version: string) => void} intro
  * @property {(notice: string[]) => void} privacy  a heading, then its points (main.js, privacyNotice)
  * @property {(root: string) => Reading} reading
+ * @property {(line: string) => void} note       one line under what was read
  * @property {(file: string) => void} saved      --output wrote the history to `file`
  * @property {(packed: Packed) => void} packed    pack wrote the upload file
  * @property {(server: { url: string, port: number }, how: 'opened' | 'link' | 'ssh', hosted: string) => void} serving
@@ -185,6 +186,9 @@ function plain(stream, env, link, platform) {
         },
       };
     },
+    note(line) {
+      say(`  ${line}`);
+    },
     saved(file) {
       say();
       say('Saved the history to:');
@@ -286,6 +290,9 @@ function marked(stream, link, platform) {
           fresh = true;
         },
       };
+    },
+    note(line) {
+      say(`  ${line}`);
     },
     saved(file) {
       say();

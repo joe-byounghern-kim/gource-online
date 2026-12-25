@@ -86,11 +86,11 @@ test('--version and --help', async () => {
 });
 
 test('usage mistakes exit with status 2', async () => {
-  const res = await run(['my-folder', 'another'], tempDir());
+  const res = await run(['my-folder', ''], tempDir());
   assert.equal(res.status, 2);
   assert.equal(
     res.stderr,
-    'gource-online: Pass at most one nonempty repository path.\n' +
+    'gource-online: A repository path is empty.\nLeave it out to watch the project you are in.\n' +
       'Run "gource-online --help" to see the options.\n',
   );
   const unknown = await run(['--frobnicate'], tempDir());
@@ -458,7 +458,7 @@ test('links: OSC 8 only in a terminal known to open them, plain text everywhere 
     const text = await saved(env);
     assert.doesNotMatch(text, /\x1b\]/, JSON.stringify(env));
     // Each is alone on its line, so a terminal can find it whole. The folder command copies as it is.
-    for (const line of [file, PLAYER_PAGE, `open -R '${file.replace("'", "'\\''")}'`]) assert.ok(text.includes(`\n${text.startsWith('gource') ? '' : '  '}${line}\n`), line);
+    for (const line of [file, PLAYER_PAGE, `open -R '${file.replaceAll("'", "'\\''")}'`]) assert.ok(text.includes(`\n${text.startsWith('gource') ? '' : '  '}${line}\n`), line);
   }
   assert.doesNotMatch(await saved({ TERM_PROGRAM: 'iTerm.app' }, false), /\x1b/);
 });
@@ -479,7 +479,7 @@ test('--help shows examples, with bold headings in a terminal only', async () =>
   for (const line of USAGE.split('\n')) assert.ok(line.length <= 80, line);
   const tty = collector(true);
   assert.equal(await main(['--help'], { env: {}, out: tty, err: tty, platform: 'linux' }), 0);
-  assert.match(tty.text, /^\x1b\[1mUsage:\x1b\[22m gource-online \[options\] \[repository\]\n/);
+  assert.match(tty.text, /^\x1b\[1mUsage:\x1b\[22m gource-online \[options\] \[repository\]\.\.\.\n/);
   assert.ok(tty.text.includes('\n\x1b[1mOptions:\x1b[22m\n') && tty.text.includes('\n\x1b[1mExamples:\x1b[22m\n'));
   assert.equal(tty.text.replace(/\x1b\[[0-9;]*m/g, ''), USAGE);
   // --version is the version alone, for scripts, in a terminal too.

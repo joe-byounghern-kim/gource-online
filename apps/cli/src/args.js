@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // @ts-check
 
-// One optional repository path to watch, or `pack` with up to 50 paths. No path is the current folder.
+// Up to 50 repository paths, to watch or to `pack`. No path is the current folder.
 
 import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
+
+import { dayOf } from './period.js';
 
 export function version() {
   return String(JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version);
@@ -13,7 +15,7 @@ export function version() {
 /** Where the command's source can be read: the public repository (package.json `repository`). */
 export const SOURCE = 'https://github.com/joe-byounghern-kim/gource-online';
 
-/** Most repositories one `pack` takes. */
+/** Most repositories one command takes. */
 export const MAX_PACK = 50;
 
 /** A label: one path segment of `[A-Za-z0-9._-]`, 1 to 64 characters, not `.` or `..`. */
@@ -24,7 +26,7 @@ export const LABEL = /^[A-Za-z0-9._-]{1,64}$/;
  * @param {(s: string) => string} [bold]
  */
 export function usage(bold = (s) => s) {
-  return `${bold('Usage:')} gource-online [options] [repository]
+  return `${bold('Usage:')} gource-online [options] [repository]...
        gource-online pack [repository]... [pack options]
 
 Go to your project folder, then run it with no path. Nothing is uploaded.
@@ -33,12 +35,16 @@ ${bold('Examples:')}
   gource-online                    Watch this project in your browser
   gource-online pack               Save this project as one file in Downloads
   gource-online ../project         Watch another folder
+  gource-online ../app ../api      Watch several projects together
+  gource-online --since 2026-01-01 Watch this project from that day on
   gource-online pack ../app ../api Save several projects in one file
 
 ${bold('Options:')}
+  --since <date>     Only commits from this day on, such as 2026-01-01
+  --until <date>     Only commits up to this day, the day included
   --port <n>         Port on 127.0.0.1 (default: any free port)
   --no-open          Print the link instead of opening the browser
-  --output <file>    Save the history to <file> and exit
+  --output <file>    Save the history of one repository to <file> and exit
   --force            Replace <file> if it is already there
   -h, --help         Show this help
   -v, --version      Show the version
@@ -71,8 +77,9 @@ export const USAGE = usage();
  * @property {boolean} open
  * @property {string | null} output      null: a browser, or for pack a new file in Downloads
  * @property {boolean} [force]           --force: replace the file `output` names
- * @property {string} [repository]
- * @property {string[]} [repositories]  pack: the paths, in order
+ * @property {string} [repository]       run: the one path
+ * @property {string[]} [repositories]  pack: the paths, in order; run: only when there is more than one
+ * @property {import('./period.js').Period} [period]  run: --since and --until
  * @property {string[]} [labels]        pack: one per repository, or none
  * @property {boolean} [anonymize]      pack: every author as `author-<n>`
  */
@@ -98,6 +105,8 @@ export function parseOptions(argv) {
       strict: true,
       options: {
         port: { type: 'string' },
+        since: { type: 'string' },
+        until: { type: 'string' },
         'no-open': { type: 'boolean' },
         output: { type: 'string' },
         label: { type: 'string', multiple: true },
@@ -121,9 +130,12 @@ export function parseOptions(argv) {
   if (values.label !== undefined || values.anonymize) {
     throw new UsageError(`${values.label !== undefined ? '--label' : '--anonymize'} only goes with pack:\ngource-online pack <repository>... --output <file>.`);
   }
-  if (positionals.length > 1 || positionals[0]?.trim() === '') {
-    throw new UsageError('Pass at most one nonempty repository path.');
+  if (positionals.some((path) => path.trim() === '')) throw new UsageError('A repository path is empty.\nLeave it out to watch the project you are in.');
+  if (positionals.length > MAX_PACK) throw new UsageError(`Pass at most ${MAX_PACK} repositories, not ${positionals.length}.`);
+  if (positionals.length > 1 && values.output !== undefined) {
+    throw new UsageError('--output saves one repository. To save several in one file:\ngource-online pack <repository>... --output <file>.');
   }
+  const period = periodOf(values.since, values.until);
   let port = 0;
   if (values.port !== undefined) {
     port = Number(values.port);
@@ -131,18 +143,41 @@ export function parseOptions(argv) {
       throw new UsageError(`--port must be a number from 1 to 65535, not "${values.port}".`);
     }
   }
-  return { action: 'run', port, open: !values['no-open'], output: values.output ?? null, ...(values.force ? { force: true } : {}), ...(positionals.length ? { repository: positionals[0] } : {}) };
+  return { action: 'run', port, open: !values['no-open'], output: values.output ?? null, ...(values.force ? { force: true } : {}), ...(period ? { period } : {}), ...(positionals.length > 1 ? { repositories: positionals } : positionals.length ? { repository: positionals[0] } : {}) };
+}
+
+/**
+ * @param {string | undefined} since
+ * @param {string | undefined} until
+ * @returns {import('./period.js').Period | null}
+ */
+function periodOf(since, until) {
+  const from = since === undefined ? null : dayOf(since);
+  const to = until === undefined ? null : dayOf(until);
+  for (const [option, text, day] of /** @type {const} */ ([['--since', since, from], ['--until', until, to]])) {
+    if (text !== undefined && day === null) throw new UsageError(`${option} needs a date written as 2026-01-31, not "${text}".`);
+  }
+  if (from === null && to === null) return null;
+  if (from && to && from.start >= to.end) throw new UsageError(`--since ${since} is after --until ${until}.`);
+  return {
+    from: from?.start ?? -Infinity,
+    to: to?.end ?? Infinity,
+    words: [from ? `from ${since}` : '', to ? `${from ? 'to' : 'up to'} ${until}` : ''].filter(Boolean).join(' '),
+  };
 }
 
 /**
  * `pack [repository]...`: up to 50 paths, or the current folder; a label for each or none.
  * @param {string[]} paths
- * @param {{ port?: string, 'no-open'?: boolean, output?: string, label?: string[], anonymize?: boolean, force?: boolean }} values
+ * @param {{ port?: string, 'no-open'?: boolean, since?: string, until?: string, output?: string, label?: string[], anonymize?: boolean, force?: boolean }} values
  * @returns {Options}
  */
 function packOptions(paths, values) {
   if (values.port !== undefined || values['no-open']) {
     throw new UsageError(`${values.port !== undefined ? '--port' : '--no-open'} does not go with pack, which serves nothing.`);
+  }
+  if (values.since !== undefined || values.until !== undefined) {
+    throw new UsageError(`${values.since !== undefined ? '--since' : '--until'} does not go with pack, which saves the whole history.\nLeave out pack to watch a period.`);
   }
   if (paths.some((path) => path.trim() === '')) throw new UsageError('A repository path is empty.\nLeave it out to pack the project you are in.');
   if (paths.length > MAX_PACK) throw new UsageError(`pack takes at most ${MAX_PACK} repositories, not ${paths.length}.`);
@@ -190,6 +225,7 @@ function parseError(err) {
     if (/argument missing/.test(message)) {
       if (option === '--output') return '--output needs a file name, such as --output history.gitlog.';
       if (option === '--port') return '--port needs a number from 1 to 65535, such as --port 8080.';
+      if (option === '--since' || option === '--until') return `${option} needs a date, such as ${option} 2026-01-31.`;
       return `${option} needs a value.`;
     }
     if (/does not take an argument/.test(message)) return `${option} does not take a value.`;

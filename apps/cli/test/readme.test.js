@@ -9,7 +9,7 @@ import { test } from 'node:test';
 
 import { SOURCE, USAGE } from '../src/args.js';
 import { LOG_ARGS, PRETTY_AI } from '../src/git.js';
-import { HOSTED, packNotice, privacyNotice } from '../src/main.js';
+import { HOSTED, packNotice, privacyNotice, togetherNotice } from '../src/main.js';
 import { PACK_ARGS, PACK_FORMAT } from '../src/pack.js';
 import { CSP } from '../src/server.js';
 
@@ -34,7 +34,7 @@ test('the page may connect to this server only, and no page may embed it', () =>
 test('the hosted site is named, which the command never contacts', () => {
   assert.match(section, /names the hosted site, gource\.online, as links to open/);
   assert.match(HOSTED, /https:\/\/gource\.online$/);
-  for (const file of ['../src/main.js', '../src/server.js', '../src/git.js', '../src/open.js', '../src/args.js', '../src/style.js', '../src/tools.js', '../src/report.js', '../src/pack.js', '../src/file.js', '../src/ai.js']) {
+  for (const file of ['../src/main.js', '../src/server.js', '../src/git.js', '../src/open.js', '../src/args.js', '../src/style.js', '../src/tools.js', '../src/report.js', '../src/pack.js', '../src/file.js', '../src/ai.js', '../src/period.js']) {
     const src = readFileSync(new URL(file, import.meta.url), 'utf8');
     assert.doesNotMatch(src, /\bfetch\(|https?\.request\(|https?\.get\(|'node:(?:https|net|tls|dgram|dns)'|\bconnect\(/, file);
   }
@@ -62,6 +62,14 @@ test('the notice printed before the history is read says only what the code does
   assert.ok(README.includes(SOURCE));
   // The README quotes the notice as the command prints it.
   assert.ok(README.includes(privacyNotice(false).join('\n')));
+});
+
+test('the notice for several repositories is in the README, and says of the log what pack says of its file', () => {
+  const together = README.slice(README.indexOf('## Several repositories together'), README.indexOf('## Pack for upload'));
+  assert.ok(together.includes(togetherNotice().join('\n')));
+  // The same reader and writer as pack, so the same claims; served, not saved.
+  assert.deepEqual(togetherNotice().slice(1, 4).map((line) => line.replace('The log', 'The file')), packNotice().slice(1, 4));
+  assert.equal(togetherNotice()[4], privacyNotice(false)[4]);
 });
 
 test('the pack section shows the git command pack runs and the notice it prints', () => {
